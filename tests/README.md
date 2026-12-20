@@ -3,7 +3,7 @@
 Run from WSL at the repository root:
 
 ```sh
-nimony --ff --forcebuild -d:strictVerify c tests/t1.nim
+nimony -d:strictVerify c tests/t1.nim
 ```
 
 Strict mode starts each proof and streams tlanif's output to the console. The
@@ -37,7 +37,14 @@ Additional plugin cases:
 - `t3_boolean.nim`: boolean state and action.
 - `t4_counterexample.nim`: a small generic invariant counterexample.
 - `t5_unsupported.nim`: unsupported `while` action with a snippet.
+- `t22_assume_statement.nim`: `unchanged(x)` assumption, ignored modulo body and `NO_ACTION` call.
+- `t23_spec_direct.nim`: direct `tlaSpec: Init and Advance(x)` without `tlaAction`.
+- `t24_assume_expression.nim`: structural replacement of an unsupported modulo expression.
 - `t_no_proof.nim`: module without proofs passes through.
+
+Nimony rejects the brace-colon custom-pragma block form before plugins run.
+The `tlaAssume` test uses an accepted standalone marker immediately before
+the statement it replaces, which exercises the same lowering rule.
 
 Run all nine liveness rejection fixtures with `bash tests/check_liveness.sh`
 from WSL.

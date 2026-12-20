@@ -12,7 +12,7 @@ for test_name in "${cases[@]}"; do
   if nimony --ff --forcebuild -d:strictVerify c "tests/${test_name}.nim" >"${log_file}" 2>&1; then
     echo "FAIL ${test_name}: unsupported liveness unexpectedly compiled"
     failed=1
-  elif grep -q 'tlaSpec must use exactly' "${log_file}"; then
+  elif grep -Eq 'temporal operator|cannot resolve|tlaSpec must use exactly' "${log_file}"; then
     echo "PASS ${test_name}: rejected unsupported liveness spec"
   else
     echo "FAIL ${test_name}: unexpected compiler diagnostic"

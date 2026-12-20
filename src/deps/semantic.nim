@@ -29,31 +29,51 @@ proc replaced(substitutions: seq[Substitution]; id: SymId): NifCursor =
     if substitution.formal == id: return substitution.actual
   default(NifCursor)
 
-proc assumptionForCall(lowering: Lowering; call: NifCursor;
-                      substitutions: seq[Substitution]): NifCursor =
-  ## Match proof-local assume rewrites by resolved short names and arguments,
-  ## after substituting an action's formal parameters with its state variables.
+proc sameExpression(source, actual: NifCursor;
+                    substitutions: seq[Substitution]): bool =
+  ## Compare source expressions structurally instead of rendering NIF text.
+  ## Formal parameters in an action body are first mapped to proof state names.
+  var resolved = actual
+  if actual.kind in {Symbol, SymbolDef}:
+    let mapped = replaced(substitutions, nifcore.symId(actual))
+    if mapped.hasMore: resolved = mapped
+  if source.kind in {Ident, Symbol, SymbolDef} and resolved.kind in {Ident, Symbol, SymbolDef}:
+    return shortName(source) == shortName(resolved)
+  if source.kind != resolved.kind: return false
+  if source.kind == IntLit: return source.intValue == resolved.intValue
+  if source.kind != TagLit: return source.kind == DotToken
+  if source.exprKind != resolved.exprKind:
+    ## Pragma expressions preserve infix spelling, while typed arithmetic may
+    ## use a dedicated NIF tag such as ModX. Compare their operands structurally.
+    if source.exprKind == InfixX and resolved.exprKind == ModX:
+      let parts = childrenSeq(source)
+      if parts.len == 3 and shortName(parts[0]) == "mod":
+        let binary = asBinaryOp(resolved)
+        return sameExpression(parts[1], binary.operand1, substitutions) and
+          sameExpression(parts[2], binary.operand2, substitutions)
+    if resolved.exprKind == InfixX and source.exprKind == ModX:
+      let parts = childrenSeq(resolved)
+      if parts.len == 3 and shortName(parts[0]) == "mod":
+        let binary = asBinaryOp(source)
+        return sameExpression(binary.operand1, parts[1], substitutions) and
+          sameExpression(binary.operand2, parts[2], substitutions)
+    return false
+  let sourceChildren = childrenSeq(source)
+  let actualChildren = childrenSeq(resolved)
+  if sourceChildren.len != actualChildren.len: return false
+  for index in 0 ..< sourceChildren.len:
+    if not sameExpression(sourceChildren[index], actualChildren[index], substitutions):
+      return false
+  true
+
+proc assumptionForExpression(lowering: Lowering; expression: NifCursor;
+                             substitutions: seq[Substitution]): NifCursor =
+  ## Assumptions may replace a call or any other expression; only referenced
+  ## expressions are lowered through their local mapping.
   result = default(NifCursor)
-  if call.kind != TagLit or
-      (call.exprKind != CallX and call.stmtKind != CallS): return
-  let callParts = childrenSeq(call)
-  if callParts.len == 0: return
   for assume in lowering.proof.assumptions:
-    if assume.source.kind != TagLit or assume.source.exprKind != CallX: continue
-    let sourceParts = childrenSeq(assume.source)
-    if sourceParts.len != callParts.len or sourceParts.len == 0: continue
-    if shortName(sourceParts[0]) != shortName(callParts[0]): continue
-    var matches = true
-    for index in 1 ..< callParts.len:
-      let arg = callParts[index]
-      var actual = arg
-      if arg.kind in {Symbol, SymbolDef}:
-        let mapped = replaced(substitutions, nifcore.symId(arg))
-        if mapped.hasMore: actual = mapped
-      if shortName(sourceParts[index]) != shortName(actual):
-        matches = false
-        break
-    if matches: return assume.replacement
+    if sameExpression(assume.source, expression, substitutions):
+      return assume.replacement
 
 proc isNoAction(expression: NifCursor): bool =
   expression.kind in {Ident, Symbol, SymbolDef} and shortName(expression) == "NO_ACTION"
@@ -66,7 +86,7 @@ proc resolveRoutine(lowering: var Lowering; name: string;
   let typeId = lowering.cache.resolveProcOverload(name, argumentTypes)
   if typeId < 0 or typeId >= lowering.cache.instances.len:
     lowerError(at, "cannot resolve `" & name & "` for argument types [" &
-      argumentTypes.join(", ") & "]")
+      argumentTypes.join(", ") & "]; add a matching tlaAssume, or use NO_ACTION when it has no proof effect")
     return default(NifCursor)
   let symbolName = lowering.cache.instances[typeId].name
   let id = getSymId(symbolName)
@@ -135,7 +155,7 @@ proc lowerHelperCall(lowering: var Lowering; call: NifCursor;
     for index in 1 ..< parts.len:
       result.children.add lowerExpression(lowering, parts[index], substitutions)
     return
-  let assumed = assumptionForCall(lowering, call, substitutions)
+  let assumed = assumptionForExpression(lowering, call, substitutions)
   if assumed.hasMore:
     if isNoAction(assumed):
       lowerError(call, "NO_ACTION assumption is only valid for an action call")
@@ -203,6 +223,9 @@ proc lowerHelperCall(lowering: var Lowering; call: NifCursor;
 proc lowerExpression(lowering: var Lowering; expression: NifCursor;
                      substitutions: seq[Substitution]): TlaNode =
   result = node(tnInvalid)
+  let assumed = assumptionForExpression(lowering, expression, substitutions)
+  if assumed.hasMore and not sameExpression(assumed, expression, substitutions):
+    return lowerExpression(lowering, assumed, substitutions)
   if expression.kind == Ident:
     let id = lowering.proof.shortToSym.getOrDefault(expression.identText)
     if id == SymId(0):
@@ -366,7 +389,7 @@ proc lowerActionStatement(lowering: var Lowering; statement: NifCursor;
   of CallS:
     let parts = childrenSeq(statement)
     if parts.len > 0:
-      let assumed = assumptionForCall(lowering, statement, substitutions)
+      let assumed = assumptionForExpression(lowering, statement, substitutions)
       if assumed.hasMore:
         if isNoAction(assumed): return node(tnAnd)
         result = lowerExpression(lowering, assumed, substitutions)
@@ -375,7 +398,7 @@ proc lowerActionStatement(lowering: var Lowering; statement: NifCursor;
       "procedure call in an action body needs a translatable body or a matching tlaAssume")
   else:
     lowerError(statement, "statement kind `" & $statement.stmtKind &
-      "` is unsupported in a tlaAction procedure")
+      "` is unsupported in an action procedure; summarize it with tlaAssume")
 
 proc lowerActionBody(lowering: var Lowering; body: NifCursor;
                      substitutions: seq[Substitution]): TlaNode =
@@ -423,20 +446,29 @@ proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode =
   if parts.len == 0:
     lowerError(call, "tlaAction expression contains an empty call")
     return
-  let assumed = assumptionForCall(lowering, call, @[])
+  let assumed = assumptionForExpression(lowering, call, @[])
   if assumed.hasMore:
     if isNoAction(assumed): return node(tnInvalid)
     return lowerExpression(lowering, assumed, @[])
   let actionName = shortName(parts[0])
+  if actionName in ["always", "eventually", "leadsTo", "weakFairness", "strongFairness"]:
+    lowerError(call, "temporal operator `" & actionName &
+      "` is unsupported by the current tlaSpec lowering")
+    return
   var argumentTypes: seq[string] = @[]
+  var stateArguments = true
   for i in 1 ..< parts.len:
     let stateId = lowering.proof.shortToSym.getOrDefault(shortName(parts[i]))
     if stateId == SymId(0):
-      lowerError(parts[i], "action arguments must name tlaInit proof variables")
-      return
-    argumentTypes.add lowering.proof.symbolTypes.getOrDefault(stateId, "")
+      stateArguments = false
+      argumentTypes.add expressionType(lowering, parts[i], @[])
+    else:
+      argumentTypes.add lowering.proof.symbolTypes.getOrDefault(stateId, "")
   let declaration = resolveRoutine(lowering, actionName, argumentTypes, call)
   if not declaration.hasMore: return
+  if not stateArguments:
+    lowerError(call, "action arguments must name tlaInit proof variables")
+    return
   let routine = asRoutine(declaration)
   let id = nifcore.symId(routine.name)
   if declaration.stmtKind != ProcS:
