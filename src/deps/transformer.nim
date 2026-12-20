@@ -50,6 +50,8 @@ proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool)
       var processes: seq[(Process, string)] = @[]
       for job in jobs:
         try:
+          stdout.writeLine "tlanif proof `" & job.name & "`: starting"
+          flushFile(stdout)
           processes.add (startProcess("tlanif", args = @[job.path],
             options = {poUsePath, poParentStreams}), job.name)
         except:
@@ -58,8 +60,11 @@ proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool)
         let exitCode = waitForExit(process)
         close(process)
         if exitCode != 0:
+          stdout.writeLine "tlanif proof `" & proofName & "`: failed (exit " & $exitCode & ")"
           reportNodeError(module, "tlanif failed for proof `" & proofName &
             "` with exit code " & $exitCode)
+        else:
+          stdout.writeLine "tlanif proof `" & proofName & "`: passed"
     else:
       ## Give each background checker an isolated result file. Proofs can finish
       ## in any order without overwriting one another or delaying compilation.

@@ -1,3 +1,6 @@
+## Phase 2: resolve unversioned names through TypeCache, validate each AST node,
+## then lower it to TlaNode. Unsupported nodes always become source-located
+## diagnostics instead of being silently copied or skipped.
 import std/[strutils, tables]
 import plugins
 import nifcore
@@ -145,6 +148,8 @@ proc lowerHelperCall(lowering: var Lowering; call: NifCursor;
     lowerError(routineNode, "helper function `" & name & "` has no value return")
     return
 
+  ## tlanif definitions have no source-level parameter list, so specialize a
+  ## helper at its call site by substituting the actual expressions first.
   let generatedName = name & "_" & lowering.proof.name & "_" & $lowering.nextGenerated
   inc lowering.nextGenerated
   lowering.callStack.add routineId

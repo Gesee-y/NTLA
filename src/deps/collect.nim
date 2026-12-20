@@ -1,3 +1,5 @@
+## Phase 1: index module declarations and keep only raw proof inputs. Cursor
+## references remain attached to the module NIF; no translation happens here.
 import std/[strutils, tables]
 import plugins
 import nifcore

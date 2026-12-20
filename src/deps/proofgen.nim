@@ -1,3 +1,5 @@
+## Phase 3: serialize the already-validated value IR into the exact tlanif NIF
+## shape. This module does no symbol lookup or source-AST interpretation.
 import plugins
 import nifcore
 import std/strutils

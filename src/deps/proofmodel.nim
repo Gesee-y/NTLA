@@ -1,3 +1,6 @@
+## Shared records between the collector, semantic lowering, and NIF generator.
+## TlaNode is a small value-type sum tree so generation never has to revisit
+## unresolved source expressions or carry nullable pointers between phases.
 import std/tables
 import plugins
 import ./types
