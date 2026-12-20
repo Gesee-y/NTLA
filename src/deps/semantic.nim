@@ -473,7 +473,7 @@ proc lowerProof*(raw: RawProof; cache: TypeCache): LoweredProof =
       invariantTypes.add expressionType(lowering, checkParts[index], @[])
   else:
     for state in raw.states: invariantTypes.add state.typeName
-  if checkParts.len > 0 and checkParts.len != raw.states.len:
+  if checkParts.len > 0 and checkParts.len - 1 != raw.states.len:
     lowerError(checkExpr, "tlaCheck must pass one argument for every tlaInit proof variable")
     return
   let invariantDecl = resolveRoutine(lowering, invariantName, invariantTypes, raw.checkMark)

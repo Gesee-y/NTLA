@@ -16,7 +16,7 @@ for the current unsupported language features.
 | `mutex_bug.nif` | `t4_counterexample.nim` | tlanif counterexample is printed |
 | `atomicarc.nif` | `t7_atomicarc.nim` | bounded reference count safety proof passes |
 | `atomicarc_bug.nif` | `t8_atomicarc_bug.nim` | tlanif counterexample is printed |
-| `atomicarc_cursor.nif` | `t5_unsupported.nim` | unsupported action control flow is rejected |
+| `atomicarc_cursor.nif` | `t11_atomicarc_cursor.nim` | cursor resurrection counterexample is printed |
 | `live_*.nif` | `t9_liveness_unsupported.nim` | non-`alwaysStutter` spec is rejected |
 | `yrc.nif` | `t10_yrc_unsupported.nim` | unsupported `case` action is rejected |
 
@@ -35,4 +35,5 @@ nimony --ff --forcebuild -d:strictVerify c tests/t5_unsupported.nim
 nimony --ff --forcebuild -d:strictVerify c tests/t8_atomicarc_bug.nim
 nimony --ff --forcebuild -d:strictVerify c tests/t9_liveness_unsupported.nim
 nimony --ff --forcebuild -d:strictVerify c tests/t10_yrc_unsupported.nim
+nimony --ff --forcebuild -d:strictVerify c tests/t11_atomicarc_cursor.nim
 ```
