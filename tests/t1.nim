@@ -16,9 +16,9 @@ proc Inv(x, y, z: int): bool {.tlaInv.} =
   (z >= 0 and z < 40)
 
 proc main() =
-  var x {.tlaInit.} = 0
-  var y {.tlaInit.} = 0
-  var z {.tlaInit.} = 0
+  var x {.tlaInit, used.} = 0
+  var y {.tlaInit, used.} = 0
+  var z {.tlaInit, used.} = 0
 
   {.tlaAction: Next => X(x) or Y(y) or Z(z).}
   {.tlaSpec: Init and alwaysStutter(Next, (x, y, z)).}
