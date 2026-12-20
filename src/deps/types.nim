@@ -2,14 +2,6 @@
  # ############################################ TYPE INFORMATIONS ####################################### #
 # ###################################################################################################### #
 
-#
-# Here we implement a cache for type declared in the current module scope.
-# Types declared outside are marked as `UnknownType` and may ends up rejected during generation
-# Whether a type is accepted or not by a backend is at the discretion fo the backend generation
-# 
-# Typically in a GPU kernel, Ref types and string types will get rejected
-#
-
 import std/tables, std/strutils, std/assertions
 {.feature: "staticContracts".}
 
@@ -65,32 +57,6 @@ type
     name: string
     nodes: seq[ProcOverloadNode]
 
-  ShaderUniform* = object
-    tid: int
-
-  ShaderTexture* = object
-    tid: int
-
-  ShaderSSBO* = object
-    tid: int
-
-  ShaderBlockItem* = object
-    name*: string
-    typeName*: string
-    offset*: int
-    size*: int
-
-  ShaderParameters* = object
-    uniforms*: seq[ShaderUniform]
-    ssbos*: seq[ShaderSSBO]
-    textures*: seq[ShaderTexture]
-    uniformToId*: Table[string, int]
-    ssboToId*: Table[string, int]
-    textureToId*: Table[string, int]
-    globalIndex*: tuple[name: string, tid: int]
-    vertInputs*, vertVaryings*, fragInputs*: seq[ShaderBlockItem]
-    vertOut*, fragOut*: string
-
   # Type cache, a global structure bookeeping informations about types
   TypeCache* = object
     def: NifCursor
@@ -99,7 +65,6 @@ type
     enumValues*: Table[string, int64]
     functions*: Table[string, ProcOverload]
     equivalences*: Table[string, string]
-    shaderParams*: ShaderParameters
     missingTypes*: seq[SymId]
     requestedTypes*: HashSet[SymId]
 
@@ -302,30 +267,6 @@ proc addInstance(c: var TypeCache, instance: TypeInst) =
       var ov = newProcOverload(instance.name)
       addOverload(ov, instance, id)
       c.functions[instance.name] = ov
-
-proc addUniform(c: var TypeCache, name: string, tid: int) =
-  # Uniform bytecode operands address the packed uint32 uniform table, so each
-  # declaration starts after the preceding declarations' full word-aligned size.
-  var wordOffset = 0
-  for uniform in c.shaderParams.uniforms:
-    {.assume: uniform.tid >= 0 and uniform.tid < c.instances.len.}
-    let byteSize = max(1, c.instances[uniform.tid].size)
-    wordOffset += (byteSize + sizeof(uint32) - 1) div sizeof(uint32)
-  c.shaderParams.uniformToId[name] = wordOffset
-  c.shaderParams.uniforms.add(ShaderUniform(tid: tid))
-
-proc addSSBO(c: var TypeCache, name: string, tid: int) =
-  let id = c.shaderParams.ssbos.len
-  c.shaderParams.ssboToId[name] = id
-  c.shaderParams.ssbos.add(ShaderSSBO(tid: tid))
-
-proc addTexture(c: var TypeCache, name: string, tid: int) =
-  let id = c.shaderParams.textures.len
-  c.shaderParams.textureToId[name] = id
-  c.shaderParams.textures.add(ShaderTexture(tid: tid))
-
-proc addGlobalIndex(c: var TypeCache, name: string, tid: int) =
-  c.shaderParams.globalIndex = (name, tid)
 
 # And a field instance to a type
 proc addField(t: var TypeInst, field: TypeField) =

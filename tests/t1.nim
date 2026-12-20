@@ -20,6 +20,6 @@ proc main() =
   var y {.tlaInit.} = 0
   var z {.tlaInit.} = 0
 
-  {.tlaAction: Next => X or Y or Z.}
+  {.tlaAction: Next => X(x) or Y(y) or Z(z).}
   {.tlaSpec: Init and alwaysStutter(Next, (x, y, z)).}
   {.tlaCheck: Inv.}
