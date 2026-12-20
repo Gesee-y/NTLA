@@ -29,6 +29,35 @@ proc replaced(substitutions: seq[Substitution]; id: SymId): NifCursor =
     if substitution.formal == id: return substitution.actual
   default(NifCursor)
 
+proc assumptionForCall(lowering: Lowering; call: NifCursor;
+                      substitutions: seq[Substitution]): NifCursor =
+  ## Match proof-local assume rewrites by resolved short names and arguments,
+  ## after substituting an action's formal parameters with its state variables.
+  result = default(NifCursor)
+  if call.kind != TagLit or
+      (call.exprKind != CallX and call.stmtKind != CallS): return
+  let callParts = childrenSeq(call)
+  if callParts.len == 0: return
+  for assume in lowering.proof.assumptions:
+    if assume.source.kind != TagLit or assume.source.exprKind != CallX: continue
+    let sourceParts = childrenSeq(assume.source)
+    if sourceParts.len != callParts.len or sourceParts.len == 0: continue
+    if shortName(sourceParts[0]) != shortName(callParts[0]): continue
+    var matches = true
+    for index in 1 ..< callParts.len:
+      let arg = callParts[index]
+      var actual = arg
+      if arg.kind in {Symbol, SymbolDef}:
+        let mapped = replaced(substitutions, nifcore.symId(arg))
+        if mapped.hasMore: actual = mapped
+      if shortName(sourceParts[index]) != shortName(actual):
+        matches = false
+        break
+    if matches: return assume.replacement
+
+proc isNoAction(expression: NifCursor): bool =
+  expression.kind in {Ident, Symbol, SymbolDef} and shortName(expression) == "NO_ACTION"
+
 proc resolveRoutine(lowering: var Lowering; name: string;
                     argumentTypes: openArray[string]; at: NifCursor): NifCursor =
   ## Pragma identifiers are unversioned source names. TypeCache selects the
@@ -101,6 +130,17 @@ proc lowerHelperCall(lowering: var Lowering; call: NifCursor;
   if parts.len == 0:
     lowerError(call, "empty function call cannot be lowered")
     return
+  if shortName(parts[0]) == "unchanged":
+    result = operation("unchanged")
+    for index in 1 ..< parts.len:
+      result.children.add lowerExpression(lowering, parts[index], substitutions)
+    return
+  let assumed = assumptionForCall(lowering, call, substitutions)
+  if assumed.hasMore:
+    if isNoAction(assumed):
+      lowerError(call, "NO_ACTION assumption is only valid for an action call")
+      return
+    return lowerExpression(lowering, assumed, substitutions)
   let name = shortName(parts[0])
   var argumentTypes: seq[string] = @[]
   for i in 1 ..< parts.len:
@@ -248,6 +288,19 @@ proc lowerActionBody(lowering: var Lowering; body: NifCursor;
                      substitutions: seq[Substitution]): TlaNode
 proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode
 
+proc collectPrimedStates(value: TlaNode; states: var seq[SymId]) =
+  ## Read the delta from lowered actions, so only state variables that this
+  ## step actually changes are primed. Explicit assume relations count too.
+  if value.kind == tnPrime and value.children.len > 0 and
+      value.children[0].kind == tnSymbol:
+    let id = value.children[0].symbol
+    if id notin states: states.add id
+  elif value.kind == tnOperator and value.op == "unchanged":
+    for child in value.children:
+      if child.kind == tnSymbol and child.symbol notin states:
+        states.add child.symbol
+  for child in value.children: collectPrimedStates(child, states)
+
 proc lowerIfBranch(lowering: var Lowering; branches: seq[IfBranch]; index: int;
                    substitutions: seq[Substitution]): TlaNode =
   result = node(tnInvalid)
@@ -292,6 +345,34 @@ proc lowerActionStatement(lowering: var Lowering; statement: NifCursor;
       lowerError(statement, "if statement has no branches")
       return
     result = lowerIfBranch(lowering, branches, 0, substitutions)
+  of PragmaxS:
+    ## An attached tlaAssume replaces the wrapped source block with the
+    ## supplied TLA relation; the block itself is deliberately not traversed.
+    let parts = childrenSeq(statement)
+    if parts.len < 2:
+      lowerError(statement, "tlaAssume block is missing its attached body")
+      return
+    let marker = findPragma(parts[0], "tlaAssume")
+    if not marker.hasMore:
+      lowerError(statement, "only tlaAssume blocks are supported in action procedures")
+      return
+    let assumption = annotationExpr(marker)
+    if assumption.exprKind == InfixX:
+      let mapping = childrenSeq(assumption)
+      if mapping.len == 3 and shortName(mapping[0]) == "=>":
+        result = lowerExpression(lowering, mapping[2], substitutions)
+        return
+    result = lowerExpression(lowering, assumption, substitutions)
+  of CallS:
+    let parts = childrenSeq(statement)
+    if parts.len > 0:
+      let assumed = assumptionForCall(lowering, statement, substitutions)
+      if assumed.hasMore:
+        if isNoAction(assumed): return node(tnAnd)
+        result = lowerExpression(lowering, assumed, substitutions)
+        return
+    lowerError(statement,
+      "procedure call in an action body needs a translatable body or a matching tlaAssume")
   else:
     lowerError(statement, "statement kind `" & $statement.stmtKind &
       "` is unsupported in a tlaAction procedure")
@@ -302,8 +383,37 @@ proc lowerActionBody(lowering: var Lowering; body: NifCursor;
   if body.kind != TagLit:
     lowerError(body, "action procedure body is not a statement list")
     return
-  for statement in body.children:
+  let statements = childrenSeq(body)
+  var index = 0
+  while index < statements.len:
+    let statement = statements[index]
+    if statement.stmtKind == PragmasS:
+      let marker = findPragma(statement, "tlaAssume")
+      if not marker.hasMore:
+        lowerError(statement, "only tlaAssume markers are supported in action procedures")
+        inc index
+        continue
+      let assumption = annotationExpr(marker)
+      if assumption.exprKind == InfixX:
+        let mapping = childrenSeq(assumption)
+        if mapping.len == 3 and shortName(mapping[0]) == "=>":
+          let nextIndex = index + 1
+          if nextIndex >= statements.len or
+              shortName(firstChild(statements[nextIndex])) != shortName(mapping[1]):
+            lowerError(statement, "tlaAssume expression does not match the following action statement")
+            inc index
+            continue
+          if not isNoAction(mapping[2]):
+            result.children.add lowerExpression(lowering, mapping[2], substitutions)
+          index += 2
+          continue
+      ## Nimony supports a standalone marker before the source statement. The
+      ## marker supplies that statement's relation, so the body is not lowered.
+      result.children.add lowerExpression(lowering, assumption, substitutions)
+      index += 2
+      continue
     result.children.add lowerActionStatement(lowering, statement, substitutions)
+    inc index
 
 proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode =
   ## Only procedures reachable from the inline tlaAction expression become
@@ -313,6 +423,10 @@ proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode =
   if parts.len == 0:
     lowerError(call, "tlaAction expression contains an empty call")
     return
+  let assumed = assumptionForCall(lowering, call, @[])
+  if assumed.hasMore:
+    if isNoAction(assumed): return node(tnInvalid)
+    return lowerExpression(lowering, assumed, @[])
   let actionName = shortName(parts[0])
   var argumentTypes: seq[string] = @[]
   for i in 1 ..< parts.len:
@@ -340,17 +454,30 @@ proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode =
   if argumentIndex != parts.len:
     lowerError(call, "action `" & actionName & "` received too many arguments")
     return
-  lowerActionBody(lowering, routine.body, substitutions)
+  result = lowerActionBody(lowering, routine.body, substitutions)
+  var changed: seq[SymId] = @[]
+  collectPrimedStates(result, changed)
+  var untouched: seq[TlaNode] = @[]
+  for state in lowering.proof.states:
+    if state.id notin changed: untouched.add symbolNode(state.id)
+  if untouched.len > 0:
+    var unchanged = node(tnOperator)
+    unchanged.op = "unchanged"
+    unchanged.children = untouched
+    result.children.add unchanged
 
 proc lowerAction(lowering: var Lowering; expression: NifCursor): TlaNode =
   result = node(tnInvalid)
+  if expression.kind == TagLit and expression.exprKind in {ExprX, ParX}:
+    return lowerAction(lowering, firstChild(expression))
   if expression.kind == TagLit and expression.exprKind == InfixX:
     let parts = childrenSeq(expression)
     if parts.len == 3 and shortName(parts[0]) == "or":
-      return node(tnOr, @[
-        lowerAction(lowering, parts[1]),
-        lowerAction(lowering, parts[2])
-      ])
+      let left = lowerAction(lowering, parts[1])
+      let right = lowerAction(lowering, parts[2])
+      if left.kind == tnInvalid: return right
+      if right.kind == tnInvalid: return left
+      return node(tnOr, @[left, right])
   if expression.kind == TagLit and expression.exprKind == CallX:
     return lowerActionCall(lowering, expression)
   lowerError(expression, "expected a tlaAction call or an `or` of tlaAction calls")
@@ -422,42 +549,67 @@ proc lowerProof*(raw: RawProof; cache: TypeCache): LoweredProof =
     return
 
   var lowering = Lowering(proof: raw, cache: cache, nextGenerated: 0, callStack: @[])
-  ## The inline tlaAction pragma declares Next and the action expression. The
-  ## referenced procedures are resolved here; they carry no TLA-specific marker.
-  if not raw.actionMark.hasMore:
-    lowerError(raw.function, "proof function is missing its inline tlaAction declaration")
-    return
-  let actionExpr = annotationExpr(raw.actionMark)
-  let actionParts = childrenSeq(actionExpr)
-  if actionExpr.exprKind != InfixX or actionParts.len != 3 or shortName(actionParts[0]) != "=>":
-    lowerError(raw.actionMark, "tlaAction must have the form `Next => ActionCall`")
-    return
+  ## The action relation can be written directly in tlaSpec. tlaAction remains
+  ## an optional alias for an action expression, never a marker on procedures.
+  var inlineNextName = ""
+  var inlineAction = default(NifCursor)
+  if raw.actionMark.hasMore:
+    let actionExpr = annotationExpr(raw.actionMark)
+    let actionParts = childrenSeq(actionExpr)
+    if actionExpr.exprKind != InfixX or actionParts.len != 3 or
+        shortName(actionParts[0]) != "=>":
+      lowerError(raw.actionMark, "tlaAction must have the form `Next => ActionCall`")
+      return
+    inlineNextName = shortName(actionParts[1])
+    inlineAction = actionParts[2]
+
   let specExpr = annotationExpr(raw.specMark)
   let specParts = childrenSeq(specExpr)
   if specExpr.exprKind != InfixX or specParts.len != 3 or shortName(specParts[0]) != "and":
-    lowerError(raw.specMark, "tlaSpec must have the form `Init and alwaysStutter(Next, stateTuple)`")
+    lowerError(raw.specMark, "tlaSpec must have the form `Init and NextRelation`")
     return
-  let stutterExpr = specParts[2]
-  let stutterParts = childrenSeq(stutterExpr)
-  if stutterExpr.exprKind != CallX or stutterParts.len != 3 or
-      shortName(stutterParts[0]) != "alwaysStutter":
-    lowerError(stutterExpr, "tlaSpec must use exactly `alwaysStutter(Next, stateTuple)`")
+  var nextExpression = default(NifCursor)
+  var nextName = "Next_" & raw.name
+  let nextRelation = specParts[2]
+  if nextRelation.kind == TagLit and nextRelation.exprKind == CallX:
+    let nextParts = childrenSeq(nextRelation)
+    if nextParts.len > 0 and shortName(nextParts[0]) == "alwaysStutter":
+      if nextParts.len != 3:
+        lowerError(nextRelation, "alwaysStutter expects a Next relation and a state tuple")
+        return
+      let tupleNode = nextParts[2]
+      if tupleNode.exprKind != TupX:
+        lowerError(tupleNode, "alwaysStutter second argument must be a tuple of tlaInit variables")
+        return
+      let tupleItems = childrenSeq(tupleNode)
+      if tupleItems.len != raw.states.len:
+        lowerError(tupleNode, "alwaysStutter tuple must contain every tlaInit variable exactly once")
+        return
+      for index, state in raw.states:
+        if shortName(tupleItems[index]) != shortName(state.name):
+          lowerError(tupleItems[index], "alwaysStutter tuple does not match the tlaInit variable order")
+          return
+      let nextRef = nextParts[1]
+      if inlineAction.hasMore:
+        if shortName(nextRef) != inlineNextName:
+          lowerError(nextRef, "alwaysStutter Next name does not match the optional tlaAction alias")
+          return
+        nextName = inlineNextName
+        nextExpression = inlineAction
+      elif nextRef.kind == TagLit and nextRef.exprKind == CallX:
+        nextExpression = nextRef
+      else:
+        lowerError(nextRef, "alwaysStutter Next must be an action call or have a tlaAction alias")
+        return
+    else:
+      ## Direct transition expressions (for example `Init and Advance(x)`) are
+      ## wrapped in tlanif's stuttering spec with this proof's complete state.
+      nextExpression = nextRelation
+  else:
+    nextExpression = nextRelation
+  if not nextExpression.hasMore:
+    lowerError(specParts[2], "tlaSpec does not provide a transition relation")
     return
-  if shortName(stutterParts[1]) != shortName(actionParts[1]):
-    lowerError(stutterParts[1], "alwaysStutter must refer to the Next name declared by tlaAction")
-    return
-  let stateTuple = stutterParts[2]
-  if stateTuple.exprKind != TupX:
-    lowerError(stateTuple, "alwaysStutter second argument must be a tuple of tlaInit variables")
-    return
-  let tupleItems = childrenSeq(stateTuple)
-  if tupleItems.len != raw.states.len:
-    lowerError(stateTuple, "alwaysStutter tuple must contain every tlaInit variable exactly once")
-    return
-  for index, state in raw.states:
-    if shortName(tupleItems[index]) != shortName(state.name):
-      lowerError(tupleItems[index], "alwaysStutter tuple does not match the tlaInit variable order")
-      return
   let checkExpr = annotationExpr(raw.checkMark)
   var checkParts: seq[NifCursor] = @[]
   var invariantName = shortName(checkExpr)
@@ -484,13 +636,15 @@ proc lowerProof*(raw: RawProof; cache: TypeCache): LoweredProof =
   lowering.proof.checkedRoutine = nifcore.symId(asRoutine(invariantDecl).name)
 
   result.name = raw.name
+  result.nextName = nextName
   result.source = lowering.proof
   result.init = node(tnAnd)
   for state in raw.states:
     result.init.children.add node(tnPrime, @[
       symbolNode(state.id), lowerExpression(lowering, state.initial, @[])
     ])
-  result.next = lowerAction(lowering, actionParts[2])
+  result.next = lowerAction(lowering, nextExpression)
+  if result.next.kind == tnInvalid: result.next = node(tnAnd)
   var checkArgs: seq[NifCursor] = @[]
   if checkParts.len > 1:
     for index in 1 ..< checkParts.len: checkArgs.add checkParts[index]

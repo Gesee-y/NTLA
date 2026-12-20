@@ -12,6 +12,10 @@ type
     typeName*: string
     initial*: NifCursor
 
+  TlaAssumption* = object
+    source*: NifCursor
+    replacement*: NifCursor
+
   RawProof* = object
     function*: NifCursor
     name*: string
@@ -20,6 +24,7 @@ type
     symbolNames*: Table[SymId, string]
     symbolTypes*: Table[SymId, string]
     actionMark*, specMark*, checkMark*: NifCursor
+    assumptions*: seq[TlaAssumption]
     checkedRoutine*: SymId
     usedActions*, usedFunctions*: seq[SymId]
     overloadToSym*: Table[string, SymId]
@@ -55,6 +60,7 @@ type
   LoweredProof* = object
     source*: RawProof
     name*: string
+    nextName*: string
     init*, next*, invariant*: TlaNode
     intermediate*: seq[TlaDefinition]
 

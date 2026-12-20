@@ -6,34 +6,38 @@ Run from WSL at the repository root:
 nimony --ff --forcebuild -d:strictVerify c tests/t1.nim
 ```
 
-Strict mode starts every proof and streams each tlanif result to the console.
-The fixtures below exercise supported scalar safety checks and explicit errors
-for the current unsupported language features.
+Strict mode starts each proof and streams tlanif's output to the console. The
+safety examples below are compact scalar adaptations. Liveness fixtures are
+negative compatibility cases: they confirm that temporal forms outside the
+current `alwaysStutter` lowering fail with a source snippet; they do not claim
+to port the full upstream state spaces yet.
 
-| tlanif example family | Plugin case | Expected result |
+| tlanif example | Plugin case | Expected result |
 | --- | --- | --- |
-| `mutex.nif` | `t6_mutex.nim` | finite mutex safety proof passes |
-| `mutex_bug.nif` | `t4_counterexample.nim` | tlanif counterexample is printed |
-| `atomicarc.nif` | `t7_atomicarc.nim` | bounded reference count safety proof passes |
-| `atomicarc_bug.nif` | `t8_atomicarc_bug.nim` | tlanif counterexample is printed |
-| `atomicarc_cursor.nif` | `t11_atomicarc_cursor.nim` | cursor resurrection counterexample is printed |
-| `live_*.nif` | `t9_liveness_unsupported.nim` | non-`alwaysStutter` spec is rejected |
-| `yrc.nif` | `t10_yrc_unsupported.nim` | unsupported `case` action is rejected |
+| `mutex.nif` | `t6_mutex.nim` | finite safety proof passes |
+| `mutex_bug.nif` | `t21_mutex_bug.nim` | lock-owner counterexample printed |
+| `atomicarc.nif` | `t7_atomicarc.nim` | bounded reference-count proof passes |
+| `atomicarc_bug.nif` | `t8_atomicarc_bug.nim` | lost-final-release counterexample printed |
+| `atomicarc_cursor.nif` | `t11_atomicarc_cursor.nim` | cursor-resurrection counterexample printed |
+| `live_deadlock.nif` | `t12_live_deadlock.nim` | liveness form rejected |
+| `live_deep.nif` | `t13_live_deep.nim` | nested liveness form rejected |
+| `live_fair_walk.nif` | `t14_live_fair_walk.nim` | fairness form rejected |
+| `live_groups.nif` | `t15_live_groups.nim` | fairness form rejected |
+| `live_intermittent.nif` | `t16_live_intermittent.nim` | leads-to form rejected |
+| `live_no_fair.nif` | `t17_live_no_fair.nim` | liveness form rejected |
+| `live_pending_worker.nif` | `t18_live_pending_worker.nim` | liveness form rejected |
+| `live_progress.nif` | `t19_live_progress.nim` | nested liveness form rejected |
+| `live_stress.nif` | `t20_live_stress.nim` | fairness form rejected |
+| `yrc.nif` | `t10_yrc_unsupported.nim` | unsupported `case` action rejected |
 
-Additional cases:
+Additional plugin cases:
 
-- `t1.nim`: a proof with an intermediate helper function.
+- `t1.nim`: helper lowering and explicit `tlaCheck: Inv(x, y, z)` arguments.
 - `t2_parallel.nim`: two independently launched proofs.
 - `t3_boolean.nim`: boolean state and action.
-- `t_no_proof.nim`: a module without proofs passes through unchanged.
+- `t4_counterexample.nim`: a small generic invariant counterexample.
+- `t5_unsupported.nim`: unsupported `while` action with a snippet.
+- `t_no_proof.nim`: module without proofs passes through.
 
-Expected-failure cases return a nonzero compiler status:
-
-```sh
-nimony --ff --forcebuild -d:strictVerify c tests/t4_counterexample.nim
-nimony --ff --forcebuild -d:strictVerify c tests/t5_unsupported.nim
-nimony --ff --forcebuild -d:strictVerify c tests/t8_atomicarc_bug.nim
-nimony --ff --forcebuild -d:strictVerify c tests/t9_liveness_unsupported.nim
-nimony --ff --forcebuild -d:strictVerify c tests/t10_yrc_unsupported.nim
-nimony --ff --forcebuild -d:strictVerify c tests/t11_atomicarc_cursor.nim
-```
+Run all nine liveness rejection fixtures with `bash tests/check_liveness.sh`
+from WSL.

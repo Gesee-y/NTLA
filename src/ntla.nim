@@ -10,4 +10,4 @@ template tlaInit*() {.pragma.}
 template tlaSpec*() {.pragma.}
 template tlaInv*() {.pragma.}
 template tlaCheck*() {.pragma.}
-template tlaAssume*() {.pragma.}
+template tlaAssume*() {.pragma, untyped.}

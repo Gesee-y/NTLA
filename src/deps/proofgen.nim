@@ -55,11 +55,9 @@ proc generateProof*(proof: LoweredProof): NifBuilder =
   let sourceRoutine = asRoutine(proof.source.function)
   let suffix = sourceRoutine.name.symText.split('.')[^1]
   let scope = shortName(sourceRoutine.name)
-  let actionExpr = annotationExpr(proof.source.actionMark)
-  let actionParts = childrenSeq(actionExpr)
   let specExpr = annotationExpr(proof.source.specMark)
   let initName = shortName(childrenSeq(specExpr)[1])
-  let nextName = shortName(actionParts[1])
+  let nextName = proof.nextName
   let invName = shortName(asRoutine(getDecl(proof.source.checkedRoutine)).name)
   let initDef = initName & "_" & scope & ".0." & suffix
   let nextDef = nextName & "_" & scope & ".0." & suffix
@@ -70,7 +68,7 @@ proc generateProof*(proof: LoweredProof): NifBuilder =
   for state in proof.source.states: result.addSymUse(state.id, state.name.info)
   result.closeTree()
   emitDefinition(result, initDef, proof.init, proof.source.function.info)
-  emitDefinition(result, nextDef, proof.next, proof.source.actionMark.info)
+  emitDefinition(result, nextDef, proof.next, proof.source.specMark.info)
   emitDefinition(result, invDef, proof.invariant, proof.source.checkMark.info)
   for intermediate in proof.intermediate:
     emitDefinition(result, intermediate, proof.source.function.info)

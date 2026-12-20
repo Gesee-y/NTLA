@@ -64,6 +64,20 @@ proc annotationExpr*(pragma: NifCursor): NifCursor =
   let parts = childrenSeq(pragma)
   if parts.len > 1: result = parts[1]
 
+proc collectAssumptions(root: NifCursor; assumptions: var seq[TlaAssumption]) =
+  ## Proof-local expression rewrites are collected as raw NIF pairs. Resolution
+  ## is deferred until a reachable action or helper actually needs the rewrite.
+  if root.kind == TagLit and root.stmtKind == PragmasS:
+    let mark = findPragma(root, "tlaAssume")
+    if mark.hasMore:
+      let mapping = annotationExpr(mark)
+      let mappingParts = childrenSeq(mapping)
+      if mapping.kind == TagLit and mapping.exprKind == InfixX and
+          mappingParts.len == 3 and shortName(mappingParts[0]) == "=>":
+        assumptions.add TlaAssumption(source: mappingParts[1], replacement: mappingParts[2])
+  if root.kind == TagLit:
+    for child in root.children: collectAssumptions(child, assumptions)
+
 proc indexDeclarations(module: NifCursor; cache: var TypeCache) =
   cache.collectTypeDecls(module)
   for declaration in module.children:
@@ -86,12 +100,14 @@ proc collectProof(function: NifCursor): RawProof =
     symbolTypes: initTable[SymId, string](),
     usedActions: @[],
     usedFunctions: @[],
-    overloadToSym: initTable[string, SymId]()
+    overloadToSym: initTable[string, SymId](),
+    assumptions: @[]
   )
   # This is the proof-local action expression, not a pragma on action routines.
   result.actionMark = findPragma(routine.body, "tlaAction")
   result.specMark = findPragma(routine.body, "tlaSpec")
   result.checkMark = findPragma(routine.body, "tlaCheck")
+  collectAssumptions(routine.body, result.assumptions)
   if routine.body.kind == TagLit:
     for statement in routine.body.children:
       if statement.stmtKind == VarS:
