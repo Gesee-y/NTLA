@@ -1,6 +1,6 @@
 import plugins
-import std/[hashes, os, osproc, strutils, syncio]
-import ./errors
+import std/[hashes, os, osproc, strutils, syncio, tables]
+import ./[errors, global, types]
 
 const NtlaPragmas = ["tlaAction", "tlaInit", "tlaSpec", "tlaInv", "tlaCheck", "tlaAssume"]
 
@@ -53,12 +53,21 @@ proc getChildren(n: NifCursor): seq[NifCursor] =
   result = @[]
   for child in n.children: result.add child
 
-proc findRoutine(module: NifCursor; name: string): NifCursor =
+proc indexDeclarations(module: NifCursor; cache: var TypeCache) =
+  cache.collectTypeDecls(module)
+  for child in module.children:
+    if child.stmtKind in {ProcS, FuncS}:
+      let name = asRoutine(child).name.symText
+      addDecl(name, child)
+
+proc findRoutine(module: NifCursor; cache: TypeCache; name: string): NifCursor =
   result = default(NifCursor)
   if module.kind != TagLit: return
   for child in module.children:
-    if child.stmtKind in {ProcS, FuncS} and shortName(asRoutine(child).name) == name:
-      return child
+    if child.stmtKind in {ProcS, FuncS}:
+      let sym = asRoutine(child).name.symText
+      if shortName(asRoutine(child).name) == name and cache.typeKind(sym) == ProcType and hasDecl(sym):
+        return getDecl(sym)
 
 proc findStateVars(main: NifCursor): seq[StateVar] =
   result = @[]
@@ -179,12 +188,12 @@ proc emitExpr(outTree: var NifBuilder; n: NifCursor; subs: Substitutions) =
   reportError(n.info, "NTLA does not support this expression: " & rendered)
 
 proc emitActionCall(outTree: var NifBuilder; call: NifCursor; module: NifCursor;
-                    states: seq[StateVar]) =
+                    states: seq[StateVar]; cache: TypeCache) =
   let callChildren = call.getChildren
   if callChildren.len == 0:
     reportError(call.info, "NTLA found an empty action call")
     return
-  let routineNode = findRoutine(module, shortName(callChildren[0]))
+  let routineNode = findRoutine(module, cache, shortName(callChildren[0]))
   if not routineNode.hasMore:
     reportError(call.info, "NTLA cannot find action `" & shortName(callChildren[0]) & "` in this module")
     return
@@ -226,23 +235,25 @@ proc emitActionCall(outTree: var NifBuilder; call: NifCursor; module: NifCursor;
     outTree.closeTree()
 
 proc emitActionTree(outTree: var NifBuilder; n, module: NifCursor;
-                    states: seq[StateVar]) =
+                    states: seq[StateVar]; cache: TypeCache) =
   if n.kind == TagLit and n.renderNode.startsWith("(infix "):
     let c = n.getChildren
     if c.len >= 3 and shortName(c[0]) == "or":
       outTree.openTree("or", n.info)
-      emitActionTree(outTree, c[1], module, states)
-      emitActionTree(outTree, c[2], module, states)
+      emitActionTree(outTree, c[1], module, states, cache)
+      emitActionTree(outTree, c[2], module, states, cache)
       outTree.closeTree()
       return
   if n.kind == TagLit and n.renderNode.startsWith("(call "):
-    emitActionCall(outTree, n, module, states)
+    emitActionCall(outTree, n, module, states, cache)
   else:
     reportError(n.info, "NTLA expected an action call or an `or` of action calls")
 
-proc emitInvariant(outTree: var NifBuilder; module, invRoutine: NifCursor;
-                   states: seq[StateVar]) =
+proc emitInvariant(outTree: var NifBuilder; invRoutine: NifCursor;
+                   states: seq[StateVar]; cache: TypeCache) =
   let routine = asRoutine(invRoutine)
+  if cache.typeKind(routine.name.symText) != ProcType:
+    reportError(invRoutine.info, "NTLA invariant is not present in the type cache")
   var substitutions: Substitutions = @[]
   for param in routine.params.children:
     let name = asLocal(param).name
@@ -262,48 +273,48 @@ proc emitInvariant(outTree: var NifBuilder; module, invRoutine: NifCursor;
   if not found:
     reportError(invRoutine.info, "NTLA invariant must return a boolean expression")
 
-proc generateProof(module: NifCursor): NifBuilder =
+proc generateProof(module, proofNode: NifCursor; cache: TypeCache): NifBuilder =
   result = createTree()
-  let mainNode = findRoutine(module, "main")
-  if not mainNode.hasMore:
-    reportError(module.info, "NTLA needs a `main` procedure containing its proof annotations")
-    return
-  let mainRoutine = asRoutine(mainNode)
-  let states = findStateVars(mainNode)
+  let proofRoutine = asRoutine(proofNode)
+  let states = findStateVars(proofNode)
   if states.len == 0:
-    reportError(mainNode.info, "NTLA proof has no variables marked tlaInit")
+    reportError(proofNode.info, "NTLA proof function has no variables marked tlaInit")
     return
-  let actionMark = findPragma(mainRoutine.body, "tlaAction")
+  let actionMark = findPragma(proofRoutine.body, "tlaAction")
   let actionExpr = annotationExpr(actionMark)
   let actionParts = actionExpr.getChildren
   if actionParts.len < 3 or shortName(actionParts[0]) != "=>":
     reportError(actionMark.info, "tlaAction must have the form `Next => action`")
     return
   let nextName = shortName(actionParts[1])
-  let specMark = findPragma(mainRoutine.body, "tlaSpec")
+  let specMark = findPragma(proofRoutine.body, "tlaSpec")
   let specExpr = annotationExpr(specMark)
   let specParts = specExpr.getChildren
   if specParts.len < 2:
     reportError(specMark.info, "tlaSpec needs an Init and Next expression")
     return
   let initName = shortName(specParts[1])
-  let checkMark = findPragma(mainRoutine.body, "tlaCheck")
+  let checkMark = findPragma(proofRoutine.body, "tlaCheck")
   let checkExpr = annotationExpr(checkMark)
   let invName = shortName(checkExpr)
-  let invRoutine = findRoutine(module, invName)
+  let invRoutine = findRoutine(module, cache, invName)
   if not invRoutine.hasMore or not findPragma(asRoutine(invRoutine).pragmas, "tlaInv").hasMore:
     reportError(checkMark.info, "tlaCheck must name a procedure marked tlaInv")
     return
 
-  let suffix = mainRoutine.name.symText.split('.')[^1]
-  result.openTree("stmts", module.info)
-  result.openTree("variables", mainNode.info)
+  let suffix = proofRoutine.name.symText.split('.')[^1]
+  let proofScope = shortName(proofRoutine.name)
+  let initDef = initName & "_" & proofScope & ".0." & suffix
+  let nextDef = nextName & "_" & proofScope & ".0." & suffix
+  let invDef = invName & "_" & proofScope & ".0." & suffix
+  result.openTree("stmts", proofNode.info)
+  result.openTree("variables", proofNode.info)
   for state in states: result.addSymUse(state.name.symText, state.name.info)
   result.closeTree()
 
-  result.openTree("def", mainNode.info)
-  result.addSymDef(initName & ".0." & suffix, mainNode.info)
-  result.openTree("and", mainNode.info)
+  result.openTree("def", proofNode.info)
+  result.addSymDef(initDef, proofNode.info)
+  result.openTree("and", proofNode.info)
   for state in states:
     result.openTree("prime", state.name.info)
     result.addSymUse(state.name.symText, state.name.info)
@@ -313,19 +324,19 @@ proc generateProof(module: NifCursor): NifBuilder =
   result.closeTree()
 
   result.openTree("def", actionMark.info)
-  result.addSymDef(nextName & ".0." & suffix, actionMark.info)
-  emitActionTree(result, actionParts[2], module, states)
+  result.addSymDef(nextDef, actionMark.info)
+  emitActionTree(result, actionParts[2], module, states, cache)
   result.closeTree()
 
   result.openTree("def", invRoutine.info)
-  result.addSymDef(invName & ".0." & suffix, invRoutine.info)
-  emitInvariant(result, module, invRoutine, states)
+  result.addSymDef(invDef, invRoutine.info)
+  emitInvariant(result, invRoutine, states, cache)
   result.closeTree()
 
   result.openTree("spec", specMark.info)
   result.openTree("always-stutter", specMark.info)
-  result.addSymUse(initName & ".0." & suffix, specMark.info)
-  result.addSymUse(nextName & ".0." & suffix, specMark.info)
+  result.addSymUse(initDef, specMark.info)
+  result.addSymUse(nextDef, specMark.info)
   result.openTree("tuple", specMark.info)
   for state in states: result.addSymUse(state.name.symText, state.name.info)
   result.closeTree()
@@ -333,14 +344,14 @@ proc generateProof(module: NifCursor): NifBuilder =
   result.closeTree()
 
   result.openTree("check", checkMark.info)
-  result.addSymUse(invName & ".0." & suffix, checkMark.info)
+  result.addSymUse(invDef, checkMark.info)
   result.closeTree()
   result.closeTree()
 
-proc runProof(tree: sink NifBuilder; module: NifCursor): string =
+proc runProof(tree: sink NifBuilder; module: NifCursor; proofName: string): string =
   result = ""
   try:
-    let proofPath = getTempDir() / ("ntla-" & $hash(module.renderNode) & ".nif")
+    let proofPath = getTempDir() / ("ntla-" & proofName & "-" & $hash(module.renderNode) & ".nif")
     writeFile(proofPath, renderTree(tree))
     let command = "tlanif '" & proofPath & "'"
     let execution = execCmdEx(command)
@@ -352,12 +363,28 @@ proc runProof(tree: sink NifBuilder; module: NifCursor): string =
     reportError(module.info, "NTLA could not run tlanif")
 
 proc transform(module: NifCursor): NifBuilder =
-  let proof = generateProof(module)
-  if not hasErrors(): discard runProof(proof, module)
+  var cache = newTypeCache()
+  indexDeclarations(module, cache)
+  var proofCount = 0
+  for declaration in module.children:
+    if declaration.stmtKind in {ProcS, FuncS}:
+      let routine = asRoutine(declaration)
+      if findPragma(routine.body, "tlaInit").hasMore or
+          findPragma(routine.body, "tlaCheck").hasMore:
+        inc proofCount
+        let proof = generateProof(module, declaration, cache)
+        if hasErrors(): break
+        discard runProof(proof, module, shortName(routine.name))
+        if hasErrors(): break
+  if proofCount == 0:
+    reportError(module.info, "NTLA module has no function containing tlaInit/tlaCheck proof annotations")
+  if hasErrors():
+    result = createTree()
+    flushErrors(result)
+    return
 
   result = createTree()
   var input = module
   copyWithoutNtlaPragmas(result, input)
-  if hasErrors(): flushErrors(result)
 
 saveTree transform(loadPluginInput())

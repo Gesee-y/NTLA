@@ -2,7 +2,9 @@
  # ############################################ TYPE INFORMATIONS ####################################### #
 # ###################################################################################################### #
 
-import std/tables, std/strutils, std/assertions
+import std/[tables, strutils, assertions, sets]
+import plugins
+import ./[global, errors]
 {.feature: "staticContracts".}
 
 type
@@ -364,7 +366,7 @@ proc addTypeInstance*(c: var TypeCache, tyDef: NifCursor): TypeInst =
     if node.otherKind == TypevarsU: return
     if node.kind != DotToken:
       # Check to avoid generating IR for system.nim code
-      if lastDotPart(firstChild(node).symText).startsWith(SYSTEM_MODULE): return
+      if lastDotPart(firstChild(node).symText).startsWith("sys"): return
         
     result.raw = tyDef
     skip node
@@ -443,7 +445,7 @@ proc addProcTypeInstance*(c: var TypeCache, pDef: NifCursor): TypeInst =
       # Check to avoid generating IR for system.nim code
       let fc = firstChild(symNode)
       if fc.kind in {Symbol, SymbolDef} and
-        lastDotPart(fc.symText).startsWith(SYSTEM_MODULE): return
+        lastDotPart(fc.symText).startsWith("sys"): return
     result.raw = pDef
     result.kind = ProcType
 
@@ -670,10 +672,8 @@ func typeName*(c: TypeCache, tid: int): string =
 # ########################################### TYPE CACHE INIT ########################################## #
 # ###################################################################################################### #
 
-include "builtins.nim"
-
 # Instantiate a new `TypeCache` with primitive types already registered
-func newTypeCache(): TypeCache =
+func newTypeCache*(): TypeCache =
   result = TypeCache(requestedTypes: initHashSet[SymId](), missingTypes: @[])
   result.nameToId["auto"] = result.instances.len
   result.instances.add TypeInst(kind: UnknownType, name: "auto", size: 0)
@@ -720,4 +720,3 @@ func newTypeCache(): TypeCache =
   result.nameToId["seq"] = result.instances.len
   result.instances.add TypeInst(kind: GenericContainerType, name: "seq", size:1, alias: true)
 
-  result.registerBuiltins()

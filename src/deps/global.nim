@@ -2,6 +2,10 @@
  # ###################################################### GLOBAL SYMBOL TABLE ####################################################### #
 # ################################################################################################################################## #
 
+import std/[tables, strutils]
+import plugins
+
+{.feature: "assumeSync".}
 {.feature: "staticContracts".}
 
 type
@@ -15,73 +19,72 @@ type
     symLiveness: Table[string, CLiveness]
     symToDecl: Table[string, NifCursor]
     programName: string
-    transpilation: set[TranspilationMode]
 
 var symTable = SymbolTable(programName: "generated")
 
 # This can safely be done as the compiler is single threaded
 
-func addSym*(name: string, id: SymId) =
-  {.cast(noSideEffect).}:
+proc addSym*(name: string, id: SymId) =
+  {.cast(assumeSync).}:
     symTable.symTextToSymId[name] = id
 
 func hasSym*(name: string): bool =
-  {.cast(noSideEffect).}:
+  {.cast(assumeSync).}:
     return name in symTable.symToTypeId
 
 func symCount*(): int =
-  {.cast(noSideEffect).}:
+  {.cast(assumeSync).}:
     return symTable.symToTypeId.len
 
-func setSymType*(name: string, id: int) =
-  {.cast(noSideEffect).}:
+proc setSymType*(name: string, id: int) =
+  {.cast(assumeSync).}:
     symTable.symToTypeId[name] = id
 
 func getSymId*(name: string): SymId =
-  {.cast(noSideEffect).}:
+  {.cast(assumeSync).}:
     return symTable.symTextToSymId.getOrDefault(name)
 
 func getSymType*(name: string): int =
-  {.cast(noSideEffect).}:
+  {.cast(assumeSync).}:
     return symTable.symToTypeId.getOrDefault(name, -1)
 
-func addDecl*(name: string, decl: NifCursor) =
-  {.cast(noSideEffect).}:
+proc addDecl*(name: string, decl: NifCursor) =
+  {.cast(assumeSync).}:
     symTable.symToDecl[name] = decl
 
-func setLiveness*(name: string, l: CLiveness) =
-  {.cast(noSideEffect).}:
+func hasDecl*(name: string): bool =
+  {.cast(assumeSync).}:
+    return name in symTable.symToDecl
+
+func getDecl*(name: string): NifCursor =
+  {.cast(assumeSync).}:
+    return symTable.symToDecl.getOrDefault(name)
+
+proc setLiveness*(name: string, l: CLiveness) =
+  {.cast(assumeSync).}:
     symTable.symLiveness[name] = l
 
 func hasLiveness*(name: string): bool =
-  {.cast(noSideEffect).}:
+  {.cast(assumeSync).}:
     return name in symTable.symLiveness
 
 func getLiveness*(name: string): CLiveness =
-  {.cast(noSideEffect).}:
+  {.cast(assumeSync).}:
     return symTable.symLiveness.getOrDefault(name)
 
-func setSymDeath*(name: string, d: LineInfo) =
-  {.cast(noSideEffect).}:
+proc setSymDeath*(name: string, d: LineInfo) =
+  {.cast(assumeSync).}:
     try: 
       symTable.symLiveness[name].dead = d
     except: discard
 
-func setProgramName*(name: string) =
-  {.cast(noSideEffect).}:
+proc setProgramName*(name: string) =
+  {.cast(assumeSync).}:
     symTable.programName = name
 
 func getProgramName*(): string =
-  {.cast(noSideEffect).}:
+  {.cast(assumeSync).}:
     return symTable.programName
-
-func addTranspilation*(mode: TranspilationMode) =
-  {.cast(noSideEffect).}:
-    symTable.transpilation.incl(mode)
-
-func getTranspilation*(): set[TranspilationMode] =
-  {.cast(noSideEffect).}:
-    return symTable.transpilation
 
 func firstDotPart*(s: string): string =
   let parts = s.split(".")
