@@ -13,8 +13,10 @@ proc Z(z: var int) {.tlaAction.} =
   if z == 39: z = 0
   else: z = z + 1
 
+func nonnegative(x: int): bool = x >= 0
+
 proc Inv(x, y, z: int): bool {.tlaInv.} =
-  (x >= 0 and x < 50) and
+  (nonnegative(x) and x < 50) and
   (y >= 0 and y < 50) and
   (z >= 0 and z < 40)
 

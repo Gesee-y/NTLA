@@ -1,0 +1,1 @@
+error: Ident not allowed: nonnegative_main_0

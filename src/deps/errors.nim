@@ -19,6 +19,9 @@ var errors: seq[CError] = @[]
 proc reportError*(info: LineInfo, msg: string) =
   errors.add(CError(info: info, msg: msg))
 
+proc reportNodeError*(node: NifCursor, msg: string) =
+  reportError(node.info, msg & "\n  NIF snippet: " & node.renderNode)
+
 proc hasErrors*(): bool =
   errors.len > 0
 
