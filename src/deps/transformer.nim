@@ -1,6 +1,6 @@
 import plugins
 import nifcore
-import std/[hashes, os, osproc, strutils, syncio, tables]
+import std/[os, osproc, strutils, syncio, tables]
 import ./[errors, global, types]
 
 const NtlaPragmas = ["tlaAction", "tlaInit", "tlaSpec", "tlaInv", "tlaCheck", "tlaAssume"]
@@ -37,13 +37,18 @@ proc shortName(n: NifCursor): string =
   else: ""
 
 proc isNtlaPragma(n: NifCursor): bool =
-  if n.kind != TagLit or not n.renderNode.startsWith("(pragma "): return false
+  if n.kind in {Symbol, SymbolDef, Ident}:
+    return shortName(n) in NtlaPragmas
+  if n.kind != TagLit or n.otherKind != KvU: return false
   let name = firstChild(n)
-  name.kind in {Symbol, SymbolDef} and name.symText.split('.')[0] in NtlaPragmas
+  name.kind in {Symbol, SymbolDef, Ident} and shortName(name) in NtlaPragmas
 
 proc copyWithoutNtlaPragmas(outTree: var NifBuilder; input: var NifCursor) =
   if not input.hasMore: return
-  if input.isNtlaPragma:
+  if input.kind == TagLit and input.otherKind == KvU and input.isNtlaPragma:
+    input.skip()
+    return
+  if input.kind in {Symbol, SymbolDef, Ident} and input.isNtlaPragma:
     input.skip()
     return
   if input.kind != TagLit:
@@ -64,7 +69,7 @@ proc findPragma(root: NifCursor; wanted: string): NifCursor =
 
 proc annotationExpr(pragma: NifCursor): NifCursor =
   result = default(NifCursor)
-  if pragma.kind != TagLit: return
+  if pragma.kind != TagLit or pragma.otherKind != KvU: return
   var c = firstChild(pragma)
   skip c # pragma name
   if c.hasMore: result = c
@@ -178,8 +183,7 @@ proc emitExpr(outTree: var NifBuilder; n: NifCursor; subs: Substitutions) =
     reportError(n.info, "NTLA encountered a literal or expression it cannot lower")
     return
 
-  let rendered = n.renderNode
-  if rendered.startsWith("(infix "):
+  if n.exprKind == InfixX:
     emitInfix(outTree, n, subs)
     return
   if n.exprKind in {TrueX, FalseX}:
@@ -219,7 +223,7 @@ proc emitExpr(outTree: var NifBuilder; n: NifCursor; subs: Substitutions) =
     emitExpr(outTree, firstChild(n), subs)
     outTree.closeTree()
     return
-  reportError(n.info, "NTLA does not support this expression: " & rendered)
+  reportError(n.info, "NTLA does not support this expression kind")
 
 proc emitActionBody(outTree: var NifBuilder; body: NifCursor; subs: Substitutions)
 proc emitActionStmt(outTree: var NifBuilder; stmt: NifCursor; subs: Substitutions)
@@ -314,7 +318,7 @@ proc emitActionCall(outTree: var NifBuilder; call: NifCursor;
 
 proc emitActionTree(outTree: var NifBuilder; n: NifCursor;
                     proof: var Proof; cache: TypeCache) =
-  if n.kind == TagLit and n.renderNode.startsWith("(infix "):
+  if n.kind == TagLit and n.exprKind == InfixX:
     let c = n.getChildren
     if c.len >= 3 and shortName(c[0]) == "or":
       outTree.openTree("or", n.info)
@@ -322,7 +326,7 @@ proc emitActionTree(outTree: var NifBuilder; n: NifCursor;
       emitActionTree(outTree, c[2], proof, cache)
       outTree.closeTree()
       return
-  if n.kind == TagLit and n.renderNode.startsWith("(call "):
+  if n.kind == TagLit and n.exprKind == CallX:
     emitActionCall(outTree, n, proof, cache)
   else:
     reportError(n.info, "NTLA expected an action call or an `or` of action calls")
@@ -440,7 +444,7 @@ proc prepareProofs(jobs: var seq[ProofJob]; module: NifCursor;
   try:
     for i, item in proofTrees:
       let proofPath = getTempDir() / ("ntla-" & item[1] & "-" & $i & "-" &
-        $hash(module.renderNode) & ".nif")
+        $getCurrentProcessId() & ".nif")
       writeFile(proofPath, renderTree(item[0]))
       jobs.add ProofJob(name: item[1], path: proofPath)
   except:
@@ -465,7 +469,7 @@ proc runProofs(jobs: seq[ProofJob]; module: NifCursor) =
     else:
       let resultPath = getCurrentDir() / "proof_result"
       let tempResultPath = resultPath & ".tmp"
-      var commands = @["rm -f " & quoteShell(resultPath)]
+      var commands = @[]
       var resultFiles: seq[string] = @[]
       var processVars: seq[string] = @[]
       for i, job in jobs:
