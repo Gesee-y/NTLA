@@ -439,12 +439,12 @@ proc lowerActionBody(lowering: var Lowering; body: NifCursor;
     inc index
 
 proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode =
-  ## Only procedures reachable from the inline tlaAction expression become
-  ## transition definitions. Their ordinary Nim declarations need no marker.
+  ## Only procedures reachable from the transition relation become proof steps.
+  ## Their ordinary Nim declarations need no TLA-specific marker.
   result = node(tnInvalid)
   let parts = childrenSeq(call)
   if parts.len == 0:
-    lowerError(call, "tlaAction expression contains an empty call")
+    lowerError(call, "transition relation contains an empty action call")
     return
   let assumed = assumptionForExpression(lowering, call, @[])
   if assumed.hasMore:
@@ -512,7 +512,7 @@ proc lowerAction(lowering: var Lowering; expression: NifCursor): TlaNode =
       return node(tnOr, @[left, right])
   if expression.kind == TagLit and expression.exprKind == CallX:
     return lowerActionCall(lowering, expression)
-  lowerError(expression, "expected a tlaAction call or an `or` of tlaAction calls")
+  lowerError(expression, "expected an action call or an `or` of action calls")
 
 proc lowerInvariant(lowering: var Lowering; declaration: NifCursor;
                     checkArgs: seq[NifCursor]): TlaNode =
