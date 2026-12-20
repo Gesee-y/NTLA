@@ -5,6 +5,7 @@ import ./[collect, errors, proofgen, proofmodel, semantic]
 type ProofJob = object
   name: string
   path: string
+  source: NifCursor
 
 proc copyWithoutNtlaPragmas(outTree: var NifBuilder; input: var NifCursor) =
   ## Only inspect pragma entries inside their pragma list; a user symbol with the
@@ -37,7 +38,7 @@ proc prepareProofJobs(module: NifCursor; collected: CollectedModule;
       var tree = generateProof(lowered)
       let path = getTempDir() / ("ntla-" & raw.name & "-" & $index & ".nif")
       writeFile(path, renderTree(tree))
-      jobs.add ProofJob(name: raw.name, path: path)
+      jobs.add ProofJob(name: raw.name, path: path, source: raw.function)
     except:
       reportNodeError(raw.function, "failed to write the generated proof NIF")
 
@@ -47,24 +48,24 @@ proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool)
     if strictVerify:
       ## Start every checker before waiting so independent functions explore at
       ## the same time, then surface each exit status in the compiler run.
-      var processes: seq[(Process, string)] = @[]
+      var processes: seq[(Process, ProofJob)] = @[]
       for job in jobs:
         try:
           stdout.writeLine "tlanif proof `" & job.name & "`: starting"
           flushFile(stdout)
           processes.add (startProcess("tlanif", args = @[job.path],
-            options = {poUsePath, poParentStreams}), job.name)
+            options = {poUsePath, poParentStreams}), job)
         except:
-          reportNodeError(module, "could not start tlanif for proof `" & job.name & "`")
-      for (process, proofName) in processes:
+          reportNodeError(job.source, "could not start tlanif for proof `" & job.name & "`")
+      for (process, job) in processes:
         let exitCode = waitForExit(process)
         close(process)
         if exitCode != 0:
-          stdout.writeLine "tlanif proof `" & proofName & "`: failed (exit " & $exitCode & ")"
-          reportNodeError(module, "tlanif failed for proof `" & proofName &
+          stdout.writeLine "tlanif proof `" & job.name & "`: failed (exit " & $exitCode & ")"
+          reportNodeError(job.source, "tlanif failed for proof `" & job.name &
             "` with exit code " & $exitCode)
         else:
-          stdout.writeLine "tlanif proof `" & proofName & "`: passed"
+          stdout.writeLine "tlanif proof `" & job.name & "`: passed"
     else:
       ## Give each background checker an isolated result file. Proofs can finish
       ## in any order without overwriting one another or delaying compilation.
@@ -78,7 +79,7 @@ proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool)
         let launch = execCmdEx("tlanif " & quoteShell(job.path) & " > " &
           quoteShell(resultFile) & " 2>&1 &")
         if launch[1] != 0:
-          reportNodeError(module, "could not start background tlanif proof `" & job.name &
+          reportNodeError(job.source, "could not start background tlanif proof `" & job.name &
             "`: " & launch[0])
   except:
     reportNodeError(module, "could not launch the generated tlanif proofs")

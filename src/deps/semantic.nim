@@ -343,7 +343,7 @@ proc lowerAction(lowering: var Lowering; expression: NifCursor): TlaNode =
   result = node(tnInvalid)
   if expression.kind == TagLit and expression.exprKind == InfixX:
     let parts = childrenSeq(expression)
-    if parts.len >= 3 and shortName(parts[0]) == "or":
+    if parts.len == 3 and shortName(parts[0]) == "or":
       return node(tnOr, @[
         lowerAction(lowering, parts[1]),
         lowerAction(lowering, parts[2])
@@ -405,14 +405,35 @@ proc lowerProof*(raw: RawProof; cache: TypeCache): LoweredProof =
   var lowering = Lowering(proof: raw, cache: cache, nextGenerated: 0, callStack: @[])
   let actionExpr = annotationExpr(raw.actionMark)
   let actionParts = childrenSeq(actionExpr)
-  if actionExpr.exprKind != InfixX or actionParts.len < 3 or shortName(actionParts[0]) != "=>":
+  if actionExpr.exprKind != InfixX or actionParts.len != 3 or shortName(actionParts[0]) != "=>":
     lowerError(raw.actionMark, "tlaAction must have the form `Next => ActionCall`")
     return
   let specExpr = annotationExpr(raw.specMark)
   let specParts = childrenSeq(specExpr)
-  if specExpr.exprKind != InfixX or specParts.len < 2 or shortName(specParts[0]) != "and":
-    lowerError(raw.specMark, "tlaSpec must combine Init and alwaysStutter with `and`")
+  if specExpr.exprKind != InfixX or specParts.len != 3 or shortName(specParts[0]) != "and":
+    lowerError(raw.specMark, "tlaSpec must have the form `Init and alwaysStutter(Next, stateTuple)`")
     return
+  let stutterExpr = specParts[2]
+  let stutterParts = childrenSeq(stutterExpr)
+  if stutterExpr.exprKind != CallX or stutterParts.len != 3 or
+      shortName(stutterParts[0]) != "alwaysStutter":
+    lowerError(stutterExpr, "tlaSpec must use exactly `alwaysStutter(Next, stateTuple)`")
+    return
+  if shortName(stutterParts[1]) != shortName(actionParts[1]):
+    lowerError(stutterParts[1], "alwaysStutter must refer to the Next name declared by tlaAction")
+    return
+  let stateTuple = stutterParts[2]
+  if stateTuple.exprKind != TupX:
+    lowerError(stateTuple, "alwaysStutter second argument must be a tuple of tlaInit variables")
+    return
+  let tupleItems = childrenSeq(stateTuple)
+  if tupleItems.len != raw.states.len:
+    lowerError(stateTuple, "alwaysStutter tuple must contain every tlaInit variable exactly once")
+    return
+  for index, state in raw.states:
+    if shortName(tupleItems[index]) != shortName(state.name):
+      lowerError(tupleItems[index], "alwaysStutter tuple does not match the tlaInit variable order")
+      return
   let checkExpr = annotationExpr(raw.checkMark)
   let invariantName = shortName(checkExpr)
   var invariantTypes: seq[string] = @[]
