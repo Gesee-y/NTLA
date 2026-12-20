@@ -19,7 +19,7 @@ type
     
   # Annotation currently seen on the type
   TypeFlag* = enum
-    NilF # Not allowed in GPU kernels
+    NilF
     NotNilF
     VarF
     LentF
@@ -45,7 +45,7 @@ type
     fields*: seq[TypeField]
     returnType*: string
     alias*: bool
-    ## Size in virtual-memory words. Primitive shader values occupy one word.
+    ## Size in the frontend's target-independent type model.
     size*: int
 
   ProcOverloadNode* = object
@@ -497,14 +497,6 @@ proc collectTypeDecls*(c: var TypeCache, root: NifCursor) =
       let pDef = n
       let instance = c.addProcTypeInstance(pDef)
       if instance.kind != UnknownType: c.addInstance(instance)
-    of CallS:
-      var it = firstChild(n)
-      if it.symText.startsWith("setShaderType"):
-        skip it
-        let ty = it.getTypeName
-        skip it
-        let eq = it.stringValue
-        c.equivalences[ty] = eq
     else:
       discard
     collectTypeDecls(c, n)

@@ -1,5 +1,6 @@
 import plugins
 import std/strutils
+import ./errors
 
 const NtlaPragmas = ["tlaAction", "tlaInit", "tlaSpec", "tlaInv", "tlaCheck", "tlaAssume"]
 
@@ -26,11 +27,25 @@ proc copyWithoutNtlaPragmas(outTree: var NifBuilder; input: var NifCursor) =
     while input.hasMore:
       copyWithoutNtlaPragmas(outTree, input)
 
+proc hasPragma(module: NifCursor; wanted: string): bool =
+  result = false
+  if module.isNtlaPragma:
+    let pragmaName = firstChild(module).symText.split('.')[0]
+    if pragmaName == wanted: return true
+  if module.kind == TagLit:
+    for child in module.children:
+      if hasPragma(child, wanted): return true
+
 proc transform(module: NifCursor): NifBuilder =
   ## Module plugins replace the complete sem-checked module. Keep its typed
   ## declarations and executable code, removing NTLA's compile-time marks.
   result = createTree()
+  for required in ["tlaInit", "tlaAction", "tlaSpec", "tlaCheck"]:
+    if not module.hasPragma(required):
+      reportError(module.info, "NTLA module is missing a `" & required & "` annotation")
   var input = module
   copyWithoutNtlaPragmas(result, input)
+  if hasErrors():
+    flushErrors(result)
 
 saveTree transform(loadPluginInput())
