@@ -40,10 +40,10 @@ A `tlaAction` is a step that can change the state of a variable, since those sta
 `tlaSpec` is just the temporal expression of the proof
 `tlaCheck` is what should be proved.
 
-There is a last one, `tlaAssume` which is a direct translation between an expression to another, like `{.tlaAssume: tryAcquire(lock) => (not locked and prime(locked) = true) or (locked and prime(locked) = locked).}`
+There is a last one, `tlaAssume` which is a direct translation between an expression to another, like `{.tlaAssume: tryAcquire(lock) => (not locked and prime(locked) = true) or (locked and prime(locked) = locked).}`, this is local to a proof (function)
 
 That's pretty much it.
 The remaining should be infered from nim. Since we used value semantics, unchanged variables are trivial to find, they are just non var param, but there is this `unchanged(...)`
 Operations unsupported on tlanif will just be refused (an `assume` can always be used)
 
-
+The proofs are parallel since they are independent functions so even 5 of them can run at the same times without interfering with each other and it doesn't stop compilation, your program continue compiling while the proofs run in the background (unless you use `-d:strictVerify)`! 
