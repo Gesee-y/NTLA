@@ -53,6 +53,12 @@ proc main() =
 - `{.tlaSpec.}`: Temporal spec of the proof
 - `{.tlaCheck.}`: The condition to validate
 
+## Benefits
+
+- You can now have tla proofs along your regular code
+- Proof fully uses value semantics to allow local reasoning, a function is the proof unit
+- Proof runs in parallel, as independent functions are independent proofs
+
 ## Contribution
 
 The project is open to all contributions if they are of quality. This projet will heavily be worked on so it can seamlessly integrate in your workflow beyond toy proofs
