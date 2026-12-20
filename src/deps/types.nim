@@ -117,8 +117,6 @@ func isIntName(name: string): bool {.inline.} =
   name.startsWith("int")
 func isIntType(ty: TypeInst): bool {.inline.} =
   ty.name.isIntName()
-func isTexture(cache: TypeCache, name: string): bool = cache.shaderParams.textureToId.getOrDefault(name, -1) >= 0
-
 # Pass through all wrappers around a function parameter
 proc stripTypeWrappers*(t: NifCursor): NifCursor =
   result = t
@@ -434,8 +432,6 @@ proc addProcTypeInstance*(c: var TypeCache, pDef: NifCursor): TypeInst =
     let name = symNode.symText
     let shortName = firstDotPart(name)
     let modTag = lastDotPart(name)
-    if not modTag.startsWith(SYSTEM_MODULE) and isBacktickedOpName(shortName):
-      reportError symNode.info, "Operator or backticked proc definition `" & shortName & "` is unsupported in GPU shaders."
     result.name = name
 
     # Skip directly to parameters
@@ -446,8 +442,8 @@ proc addProcTypeInstance*(c: var TypeCache, pDef: NifCursor): TypeInst =
     if symNode.kind != DotToken:
       # Check to avoid generating IR for system.nim code
       let fc = firstChild(symNode)
-      if fc.kind in {Symbol, SymbolDef} and 
-        (lastDotPart(fc.symText).startsWith(SYSTEM_MODULE) or firstDotPart(fc.symText) == "setShaderType"): return
+      if fc.kind in {Symbol, SymbolDef} and
+        lastDotPart(fc.symText).startsWith(SYSTEM_MODULE): return
     result.raw = pDef
     result.kind = ProcType
 
@@ -684,35 +680,6 @@ func typeName*(c: TypeCache, tid: int): string =
 
 include "builtins.nim"
 
-func newVectorType2(cache: var TypeCache, name, ty: string, size: int) =
-  cache.nameToId[name] = cache.instances.len
-  var nameToId = initTable[string, int]()
-  nameToId["x"] = 0
-  nameToId["y"] = 1
-  var fields = @[TypeField(name: "x", ty: ty, offset: 0), TypeField(name: "y", ty: ty, offset: size)]
-  cache.instances.add TypeInst(kind: ObjectType, name: name, size: size*2, nameToId: nameToId, fields: fields)
-
-func newVectorType3(cache: var TypeCache, name, ty: string, size: int) =
-  cache.nameToId[name] = cache.instances.len
-  var nameToId = initTable[string, int]()
-  nameToId["x"] = 0
-  nameToId["y"] = 1
-  nameToId["z"] = 2
-  var fields = @[TypeField(name: "x", ty: ty, offset: 0), TypeField(name: "y", ty: ty, offset: size), 
-    TypeField(name: "z", ty: ty, offset: size*2)]
-  cache.instances.add TypeInst(kind: ObjectType, name: name, size: size*3, nameToId: nameToId, fields: fields)
-
-func newVectorType4(cache: var TypeCache, name, ty: string, size: int) =
-  cache.nameToId[name] = cache.instances.len
-  var nameToId = initTable[string, int]()
-  nameToId["x"] = 0
-  nameToId["y"] = 1
-  nameToId["z"] = 2
-  nameToId["w"] = 3
-  var fields = @[TypeField(name: "x", ty: ty, offset: 0), TypeField(name: "y", ty: ty, offset: size), 
-    TypeField(name: "z", ty: ty, offset: size*2), TypeField(name: "w", ty: ty, offset: size*3)]
-  cache.instances.add TypeInst(kind: ObjectType, name: name, size: size*4, nameToId: nameToId, fields: fields)
-
 # Instantiate a new `TypeCache` with primitive types already registered
 func newTypeCache(): TypeCache =
   result = TypeCache(requestedTypes: initHashSet[SymId](), missingTypes: @[])
@@ -750,8 +717,7 @@ func newTypeCache(): TypeCache =
   result.nameToId["bool"] = result.instances.len
   result.instances.add TypeInst(kind: PrimitiveType, name: "bool", size: 1)
 
-  # Not allowed in GPU kernel
-  # But here as a placeholder for an hypothetic time with a JIT support
+  # Character and string types are retained for diagnostics and type matching.
   result.nameToId["char"] = result.instances.len
   result.instances.add TypeInst(kind: PrimitiveType, name: "char", size: 1)
 
@@ -761,30 +727,5 @@ func newTypeCache(): TypeCache =
   # Container types that returns a particular element type
   result.nameToId["seq"] = result.instances.len
   result.instances.add TypeInst(kind: GenericContainerType, name: "seq", size:1, alias: true)
-
-  # Builtin vector type
-  result.newVectorType2("vec2i", "int32", 4)
-  result.newVectorType2("vec2f", "float32", 4)
-  result.newVectorType3("vec3i", "int32", 4)
-  result.newVectorType3("vec3f", "float32", 4)
-  result.newVectorType4("vec4i", "int32", 4)
-  result.newVectorType4("vec4f", "float32", 4)
-
-  # Builtin matrix type
-  result.nameToId["mat2f"] = result.instances.len
-  result.instances.add TypeInst(kind: ContainerType, name: "mat2f", returnType: "float32", size:16)
-  result.nameToId["mat2i"] = result.instances.len
-  result.instances.add TypeInst(kind: ContainerType, name: "mat2i", returnType: "int32", size:16)
-  result.nameToId["mat3f"] = result.instances.len
-  result.instances.add TypeInst(kind: ContainerType, name: "mat3f", returnType: "float32", size:36)
-  result.nameToId["mat3i"] = result.instances.len
-  result.instances.add TypeInst(kind: ContainerType, name: "mat3i", returnType: "int32", size:36)
-  result.nameToId["mat4f"] = result.instances.len
-  result.instances.add TypeInst(kind: ContainerType, name: "mat4f", returnType: "float32", size:64)
-  result.nameToId["mat4i"] = result.instances.len
-  result.instances.add TypeInst(kind: ContainerType, name: "mat4i", returnType: "int32", size:64)
-
-  result.nameToId["sampler2D"] = result.instances.len
-  result.instances.add TypeInst(kind: PrimitiveType, name: "sampler2D", size: 1)
 
   result.registerBuiltins()
