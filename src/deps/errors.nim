@@ -22,10 +22,12 @@ proc reportError*(info: LineInfo, msg: string) =
 proc hasErrors*(): bool =
   errors.len > 0
 
-proc flushErrors*(n: var NifBuilder) =
-  n.openTree("stmts", NoLineInfo)
+proc appendErrors*(n: var NifBuilder) =
   for e in errors:
     n.addTree errorTree(e.msg, e.info)
-  n.closeTree()
-
   errors.setLen(0)
+
+proc flushErrors*(n: var NifBuilder) =
+  n.openTree("stmts", NoLineInfo)
+  appendErrors(n)
+  n.closeTree()

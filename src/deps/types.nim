@@ -51,13 +51,13 @@ type
     size*: int
 
   ProcOverloadNode* = object
-    id: int = -1
-    tid: int
-    children: Table[string, int]
+    id*: int = -1
+    tid*: int
+    children*: Table[string, int]
   
   ProcOverload* = object
-    name: string
-    nodes: seq[ProcOverloadNode]
+    name*: string
+    nodes*: seq[ProcOverloadNode]
 
   # Type cache, a global structure bookeeping informations about types
   TypeCache* = object
@@ -168,7 +168,7 @@ proc getRawTypeKind*(t: NifCursor): TypeKind =
     result = ObjectType
 
 # Fetch the name of type from a NifCursor designing that type
-proc getTypeName(ty: NifCursor): string =
+proc getTypeName*(ty: NifCursor): string =
   result = ""
   var n = stripTypeWrappers(ty)
   if n.kind == DotToken: return ""
@@ -432,8 +432,6 @@ proc addProcTypeInstance*(c: var TypeCache, pDef: NifCursor): TypeInst =
   var symNode = firstChild(pDef) # Definition of the proc
   if symNode.kind == SymbolDef:
     let name = symNode.symText
-    let shortName = firstDotPart(name)
-    let modTag = lastDotPart(name)
     result.name = name
 
     # Skip directly to parameters
@@ -503,6 +501,29 @@ proc collectTypeDecls*(c: var TypeCache, root: NifCursor) =
       discard
     collectTypeDecls(c, n)
     n.skip()
+
+proc resolveProcOverload*(c: TypeCache; shortName: string;
+                          argumentTypes: openArray[string]): int =
+  ## Resolve a procedure by its short source name and the ordered argument types.
+  ## Returns the cached TypeInst id, or -1 when no unique exact signature exists.
+  result = -1
+  for name, overload in c.functions:
+    if firstDotPart(name) != shortName or overload.nodes.len == 0: continue
+    var nodeId = 0
+    var matched = true
+    for ty in argumentTypes:
+      if nodeId < 0 or nodeId >= overload.nodes.len:
+        matched = false
+        break
+      nodeId = overload.nodes[nodeId].children.getOrDefault(ty, -1)
+      if nodeId < 0:
+        matched = false
+        break
+    if matched and nodeId >= 0 and nodeId < overload.nodes.len:
+      let candidate = overload.nodes[nodeId].tid
+      if candidate >= 0:
+        if result >= 0: return -1
+        result = candidate
 
 # Recursively goes through the type cache to mark types with `ref` fields as `ref` types
 proc updateRef(t: var TypeCache, ty: string, visited: var Table[string, bool]): bool =

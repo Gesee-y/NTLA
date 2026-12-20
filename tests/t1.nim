@@ -2,13 +2,16 @@ import ../src/ntla
 toTLA()
 
 proc X(x: var int) {.tlaAction.} =
-  x = (x + 1) mod 50
+  if x == 49: x = 0
+  else: x = x + 1
 
 proc Y(y: var int) {.tlaAction.} =
-  y = (y + 1) mod 50
+  if y == 49: y = 0
+  else: y = y + 1
 
 proc Z(z: var int) {.tlaAction.} =
-  z = (z + 1) mod 40
+  if z == 39: z = 0
+  else: z = z + 1
 
 proc Inv(x, y, z: int): bool {.tlaInv.} =
   (x >= 0 and x < 50) and

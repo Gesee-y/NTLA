@@ -17,7 +17,7 @@ type
     symToTypeId: Table[string, int]
     symTextToSymId: Table[string, SymId]
     symLiveness: Table[string, CLiveness]
-    symToDecl: Table[string, NifCursor]
+    symToDecl: Table[SymId, NifCursor]
     programName: string
 
 var symTable = SymbolTable(programName: "generated")
@@ -28,11 +28,11 @@ proc addSym*(name: string, id: SymId) =
   {.cast(assumeSync).}:
     symTable.symTextToSymId[name] = id
 
-func hasSym*(name: string): bool =
+proc hasSym*(name: string): bool =
   {.cast(assumeSync).}:
     return name in symTable.symToTypeId
 
-func symCount*(): int =
+proc symCount*(): int =
   {.cast(assumeSync).}:
     return symTable.symToTypeId.len
 
@@ -40,35 +40,35 @@ proc setSymType*(name: string, id: int) =
   {.cast(assumeSync).}:
     symTable.symToTypeId[name] = id
 
-func getSymId*(name: string): SymId =
+proc getSymId*(name: string): SymId =
   {.cast(assumeSync).}:
     return symTable.symTextToSymId.getOrDefault(name)
 
-func getSymType*(name: string): int =
+proc getSymType*(name: string): int =
   {.cast(assumeSync).}:
     return symTable.symToTypeId.getOrDefault(name, -1)
 
-proc addDecl*(name: string, decl: NifCursor) =
+proc addDecl*(id: SymId, decl: NifCursor) =
   {.cast(assumeSync).}:
-    symTable.symToDecl[name] = decl
+    symTable.symToDecl[id] = decl
 
-func hasDecl*(name: string): bool =
+proc hasDecl*(id: SymId): bool =
   {.cast(assumeSync).}:
-    return name in symTable.symToDecl
+    return id in symTable.symToDecl
 
-func getDecl*(name: string): NifCursor =
+proc getDecl*(id: SymId): NifCursor =
   {.cast(assumeSync).}:
-    return symTable.symToDecl.getOrDefault(name)
+    return symTable.symToDecl.getOrDefault(id)
 
 proc setLiveness*(name: string, l: CLiveness) =
   {.cast(assumeSync).}:
     symTable.symLiveness[name] = l
 
-func hasLiveness*(name: string): bool =
+proc hasLiveness*(name: string): bool =
   {.cast(assumeSync).}:
     return name in symTable.symLiveness
 
-func getLiveness*(name: string): CLiveness =
+proc getLiveness*(name: string): CLiveness =
   {.cast(assumeSync).}:
     return symTable.symLiveness.getOrDefault(name)
 
@@ -82,7 +82,7 @@ proc setProgramName*(name: string) =
   {.cast(assumeSync).}:
     symTable.programName = name
 
-func getProgramName*(): string =
+proc getProgramName*(): string =
   {.cast(assumeSync).}:
     return symTable.programName
 
