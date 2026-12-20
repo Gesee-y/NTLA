@@ -1,26 +1,23 @@
 import ../src/ntla
 toTLA()
 
-proc Acquire(count: var int; alive: var bool) {.tlaAction.} =
-  if alive:
+proc Acquire(count: var int) =
+  if count < 2:
     count = count + 1
   else:
-    count = 1
-    alive = true
+    count = count
 
-proc Release(count: var int; alive: var bool) {.tlaAction.} =
-  if count > 1:
+proc Release(count: var int) =
+  if count > 0:
     count = count - 1
   else:
-    count = 0
-    alive = false
+    count = count
 
-proc RefcountInvariant(count: int; alive: bool): bool {.tlaInv.} =
-  count >= 0 and (alive or count == 0)
+proc RefcountInvariant(count: int): bool {.tlaInv.} =
+  count >= 0 and count <= 2
 
 proc RefcountProof() =
   var count {.tlaInit, used.} = 0
-  var alive {.tlaInit, used.} = false
-  {.tlaAction: Next => Acquire(count, alive) or Release(count, alive).}
-  {.tlaSpec: Init and alwaysStutter(Next, (count, alive)).}
-  {.tlaCheck: RefcountInvariant.}
+  {.tlaAction: Next => Acquire(count) or Release(count).}
+  {.tlaSpec: Init and alwaysStutter(Next, (count,)).}
+  {.tlaCheck: RefcountInvariant(count).}

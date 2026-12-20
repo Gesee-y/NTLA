@@ -1,7 +1,7 @@
 import ../src/ntla
 toTLA()
 
-proc Walk(x: var int) {.tlaAction.} =
+proc Walk(x: var int) =
   while x < 3:
     x = x + 1
 
@@ -11,4 +11,4 @@ proc UnsupportedProof() =
   var x {.tlaInit, used.} = 0
   {.tlaAction: Next => Walk(x).}
   {.tlaSpec: Init and alwaysStutter(Next, (x,)).}
-  {.tlaCheck: Valid.}
+  {.tlaCheck: Valid(x).}

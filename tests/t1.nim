@@ -1,15 +1,15 @@
 import ../src/ntla
 toTLA()
 
-proc X(x: var int) {.tlaAction.} =
+proc X(x: var int) =
   if x == 49: x = 0
   else: x = x + 1
 
-proc Y(y: var int) {.tlaAction.} =
+proc Y(y: var int) =
   if y == 49: y = 0
   else: y = y + 1
 
-proc Z(z: var int) {.tlaAction.} =
+proc Z(z: var int) =
   if z == 39: z = 0
   else: z = z + 1
 
@@ -27,4 +27,4 @@ proc main() =
 
   {.tlaAction: Next => X(x) or Y(y) or Z(z).}
   {.tlaSpec: Init and alwaysStutter(Next, (x, y, z)).}
-  {.tlaCheck: Inv.}
+  {.tlaCheck: Inv(x, y, z).}

@@ -1,14 +1,14 @@
 import ../src/ntla
 toTLA()
 
-proc Acquire(locked: var bool; owner: var int) {.tlaAction.} =
+proc Acquire(locked: var bool; owner: var int) =
   if not locked:
     locked = true
     owner = 1
   else:
     locked = locked
 
-proc Release(locked: var bool; owner: var int) {.tlaAction.} =
+proc Release(locked: var bool; owner: var int) =
   if locked and owner == 1:
     locked = false
     owner = 0
@@ -23,4 +23,4 @@ proc MutexProof() =
   var owner {.tlaInit, used.} = 0
   {.tlaAction: Next => Acquire(locked, owner) or Release(locked, owner).}
   {.tlaSpec: Init and alwaysStutter(Next, (locked, owner)).}
-  {.tlaCheck: MutexInvariant.}
+  {.tlaCheck: MutexInvariant(locked, owner).}

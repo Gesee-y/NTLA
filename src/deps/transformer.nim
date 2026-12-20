@@ -30,6 +30,8 @@ proc copyWithoutNtlaPragmas(outTree: var NifBuilder; input: var NifCursor) =
 
 proc prepareProofJobs(module: NifCursor; collected: CollectedModule;
                       jobs: var seq[ProofJob]) =
+  ## Lower and write one isolated tlanif module per proof function. No proof
+  ## means no job, and normal Nim compilation can proceed independently.
   for index, raw in collected.proofs:
     let lowered = lowerProof(raw, collected.cache)
     if hasErrors(): continue
@@ -43,6 +45,8 @@ proc prepareProofJobs(module: NifCursor; collected: CollectedModule;
       reportNodeError(raw.function, "failed to write the generated proof NIF")
 
 proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool) =
+  ## Strict mode joins all checker processes and forwards their output. Regular
+  ## mode returns immediately after starting one result file per proof.
   if jobs.len == 0: return
   try:
     if strictVerify:

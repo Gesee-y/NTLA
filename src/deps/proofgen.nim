@@ -48,6 +48,8 @@ proc emitDefinition(tree: var NifBuilder; definition: TlaDefinition; info: LineI
   tree.closeTree()
 
 proc generateProof*(proof: LoweredProof): NifBuilder =
+  ## Serialize only the phase-2 value IR. Every definition and reference uses
+  ## the proof-local short-name mapping already resolved to SymIds.
   result = createTree()
   if proof.init.kind == tnInvalid: return
   let sourceRoutine = asRoutine(proof.source.function)

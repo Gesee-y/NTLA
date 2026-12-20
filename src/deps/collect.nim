@@ -74,6 +74,9 @@ proc indexDeclarations(module: NifCursor; cache: var TypeCache) =
       addDecl(id, declaration)
 
 proc collectProof(function: NifCursor): RawProof =
+  ## A proof starts at tlaCheck. Its state comes only from tlaInit locals, while
+  ## the inline action/spec/check expressions are retained as raw cursors for
+  ## semantic resolution in phase 2. Action procedures need no annotations.
   let routine = asRoutine(function)
   result = RawProof(
     function: function,
@@ -85,6 +88,7 @@ proc collectProof(function: NifCursor): RawProof =
     usedFunctions: @[],
     overloadToSym: initTable[string, SymId]()
   )
+  # This is the proof-local action expression, not a pragma on action routines.
   result.actionMark = findPragma(routine.body, "tlaAction")
   result.specMark = findPragma(routine.body, "tlaSpec")
   result.checkMark = findPragma(routine.body, "tlaCheck")
@@ -101,6 +105,8 @@ proc collectProof(function: NifCursor): RawProof =
           result.symbolTypes[id] = getTypeName(local.typ)
 
 proc collectModule*(module: NifCursor): CollectedModule =
+  ## Index every module routine up front so the semantic phase can resolve the
+  ## unversioned names found in pragma expressions through TypeCache overloads.
   result = CollectedModule(proofs: @[], cache: newTypeCache())
   result.strictVerify = findPragma(module, "tlaStrictVerify").hasMore
   indexDeclarations(module, result.cache)
