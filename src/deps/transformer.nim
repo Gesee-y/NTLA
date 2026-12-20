@@ -1,51 +1,363 @@
 import plugins
-import std/strutils
+import std/[hashes, os, osproc, strutils, syncio]
 import ./errors
 
 const NtlaPragmas = ["tlaAction", "tlaInit", "tlaSpec", "tlaInv", "tlaCheck", "tlaAssume"]
 
+type
+  StateVar = object
+    name: NifCursor
+    initial: NifCursor
+
+  Substitutions = seq[(string, string)]
+
+proc shortName(n: NifCursor): string =
+  if n.kind in {Symbol, SymbolDef}: n.symText.split('.')[0]
+  elif n.kind == Ident: n.identText
+  else: ""
+
 proc isNtlaPragma(n: NifCursor): bool =
-  if n.kind != TagLit or not n.renderNode.startsWith("(pragma "):
-    return false
+  if n.kind != TagLit or not n.renderNode.startsWith("(pragma "): return false
   let name = firstChild(n)
-  if name.kind notin {Symbol, SymbolDef}:
-    return false
-  let shortName = name.symText.split('.')[0]
-  shortName in NtlaPragmas
+  name.kind in {Symbol, SymbolDef} and name.symText.split('.')[0] in NtlaPragmas
 
 proc copyWithoutNtlaPragmas(outTree: var NifBuilder; input: var NifCursor) =
-  if not input.hasMore:
-    return
+  if not input.hasMore: return
   if input.isNtlaPragma:
     input.skip()
     return
   if input.kind != TagLit:
     outTree.takeTree(input)
     return
-
   outTree.copyInto(input):
     while input.hasMore:
       copyWithoutNtlaPragmas(outTree, input)
 
-proc hasPragma(module: NifCursor; wanted: string): bool =
-  result = false
-  if module.isNtlaPragma:
-    let pragmaName = firstChild(module).symText.split('.')[0]
-    if pragmaName == wanted: return true
-  if module.kind == TagLit:
-    for child in module.children:
-      if hasPragma(child, wanted): return true
+proc findPragma(root: NifCursor; wanted: string): NifCursor =
+  result = default(NifCursor)
+  if root.isNtlaPragma and firstChild(root).symText.split('.')[0] == wanted:
+    return root
+  if root.kind == TagLit:
+    for child in root.children:
+      result = findPragma(child, wanted)
+      if result.hasMore: return
+
+proc annotationExpr(pragma: NifCursor): NifCursor =
+  result = default(NifCursor)
+  if pragma.kind != TagLit: return
+  var c = firstChild(pragma)
+  skip c # pragma name
+  if c.hasMore: result = c
+
+proc getChildren(n: NifCursor): seq[NifCursor] =
+  result = @[]
+  for child in n.children: result.add child
+
+proc findRoutine(module: NifCursor; name: string): NifCursor =
+  result = default(NifCursor)
+  if module.kind != TagLit: return
+  for child in module.children:
+    if child.stmtKind in {ProcS, FuncS} and shortName(asRoutine(child).name) == name:
+      return child
+
+proc findStateVars(main: NifCursor): seq[StateVar] =
+  result = @[]
+  let routine = asRoutine(main)
+  if routine.body.kind != TagLit: return
+  for stmt in routine.body.children:
+    if stmt.stmtKind == VarS:
+      let local = asLocal(stmt)
+      if findPragma(local.pragmas, "tlaInit").hasMore:
+        result.add StateVar(name: local.name, initial: local.val)
+
+proc findActionCalls(n: NifCursor; outCalls: var seq[NifCursor]) =
+  if n.kind != TagLit: return
+  if n.renderNode.startsWith("(call "):
+    outCalls.add n
+    return
+  for child in n.children:
+    findActionCalls(child, outCalls)
+
+proc lookupState(states: seq[StateVar]; name: string): NifCursor =
+  result = default(NifCursor)
+  for state in states:
+    if shortName(state.name) == name: return state.name
+  default(NifCursor)
+
+proc substitute(subs: Substitutions; symbol: string): string =
+  for pair in subs:
+    if pair[0] == symbol: return pair[1]
+  symbol
+
+proc emitExpr(outTree: var NifBuilder; n: NifCursor; subs: Substitutions)
+
+proc emitInfix(outTree: var NifBuilder; n: NifCursor; subs: Substitutions) =
+  let c = n.getChildren
+  if c.len < 3:
+    reportError(n.info, "NTLA expected a binary operator expression")
+    return
+  let op = shortName(c[0])
+  let tag = case op
+    of "and": "and"
+    of "or": "or"
+    of "=", "==": "eq"
+    of "!=", "<>": "neq"
+    of "<": "lt"
+    of "<=": "le"
+    of ">": "gt"
+    of ">=": "ge"
+    of "+": "plus"
+    of "-": "minus"
+    of "*": "mul"
+    of "div": "div"
+    of "mod":
+      reportError(c[0].info, "tlanif does not support Nim's `mod` operator; add a tlaAssume rule")
+      return
+    else:
+      reportError(c[0].info, "NTLA does not support operator `" & op & "`")
+      return
+  outTree.openTree(tag, n.info)
+  emitExpr(outTree, c[1], subs)
+  emitExpr(outTree, c[2], subs)
+  outTree.closeTree()
+
+proc emitExpr(outTree: var NifBuilder; n: NifCursor; subs: Substitutions) =
+  if n.kind == Symbol:
+    outTree.addSymUse(substitute(subs, n.symText), n.info)
+    return
+  if n.kind == Ident:
+    outTree.addSymUse(substitute(subs, n.identText), n.info)
+    return
+  if n.kind == IntLit:
+    outTree.addIntLit(n.intValue)
+    return
+  if n.kind != TagLit:
+    reportError(n.info, "NTLA encountered a literal or expression it cannot lower")
+    return
+
+  let rendered = n.renderNode
+  if rendered.startsWith("(infix "):
+    emitInfix(outTree, n, subs)
+    return
+  if n.exprKind in {TrueX, FalseX}:
+    outTree.openTree(if n.exprKind == TrueX: "true" else: "false", n.info)
+    outTree.closeTree()
+    return
+  if n.exprKind == ExprX:
+    emitExpr(outTree, firstChild(n), subs)
+    return
+  if n.exprKind == ModX:
+    reportError(n.info, "tlanif does not support Nim's `mod` operator; add a tlaAssume rule")
+    return
+  if n.exprKind in {AddX, SubX, MulX, DivX, EqX, NeqX, LeX, LtX}:
+    let op = asBinaryOp(n)
+    let tag = case n.exprKind
+      of AddX: "plus"
+      of SubX: "minus"
+      of MulX: "mul"
+      of DivX: "div"
+      of EqX: "eq"
+      of NeqX: "neq"
+      of LeX: "le"
+      of LtX: "lt"
+      else: ""
+    outTree.openTree(tag, n.info)
+    emitExpr(outTree, op.operand1, subs)
+    emitExpr(outTree, op.operand2, subs)
+    outTree.closeTree()
+    return
+  if n.exprKind in {AndX, OrX}:
+    outTree.openTree(if n.exprKind == AndX: "and" else: "or", n.info)
+    for child in n.children: emitExpr(outTree, child, subs)
+    outTree.closeTree()
+    return
+  if n.exprKind == NotX:
+    outTree.openTree("not", n.info)
+    emitExpr(outTree, firstChild(n), subs)
+    outTree.closeTree()
+    return
+  reportError(n.info, "NTLA does not support this expression: " & rendered)
+
+proc emitActionCall(outTree: var NifBuilder; call: NifCursor; module: NifCursor;
+                    states: seq[StateVar]) =
+  let callChildren = call.getChildren
+  if callChildren.len == 0:
+    reportError(call.info, "NTLA found an empty action call")
+    return
+  let routineNode = findRoutine(module, shortName(callChildren[0]))
+  if not routineNode.hasMore:
+    reportError(call.info, "NTLA cannot find action `" & shortName(callChildren[0]) & "` in this module")
+    return
+  let routine = asRoutine(routineNode)
+  var substitutions: Substitutions = @[]
+  var argIndex = 1
+  for param in routine.params.children:
+    let paramName = asLocal(param).name
+    if argIndex >= callChildren.len:
+      reportError(call.info, "NTLA action call has too few arguments")
+      return
+    let state = lookupState(states, shortName(callChildren[argIndex]))
+    if not state.hasMore:
+      reportError(callChildren[argIndex].info, "NTLA action argument is not a tlaInit state variable")
+      return
+    substitutions.add (paramName.symText, state.symText)
+    inc argIndex
+
+  if routine.body.kind != TagLit:
+    reportError(routineNode.info, "NTLA action must have a body")
+    return
+  var emitted = false
+  for stmt in routine.body.children:
+    if stmt.stmtKind == AsgnS:
+      let parts = stmt.getChildren
+      if parts.len != 2:
+        reportError(stmt.info, "NTLA cannot lower this assignment")
+      else:
+        let stateName = substitute(substitutions, parts[0].symText)
+        outTree.openTree("prime", stmt.info)
+        outTree.addSymUse(stateName, parts[0].info)
+        emitExpr(outTree, parts[1], substitutions)
+        outTree.closeTree()
+        emitted = true
+    else:
+      discard
+  if not emitted:
+    outTree.openTree("true", routineNode.info)
+    outTree.closeTree()
+
+proc emitActionTree(outTree: var NifBuilder; n, module: NifCursor;
+                    states: seq[StateVar]) =
+  if n.kind == TagLit and n.renderNode.startsWith("(infix "):
+    let c = n.getChildren
+    if c.len >= 3 and shortName(c[0]) == "or":
+      outTree.openTree("or", n.info)
+      emitActionTree(outTree, c[1], module, states)
+      emitActionTree(outTree, c[2], module, states)
+      outTree.closeTree()
+      return
+  if n.kind == TagLit and n.renderNode.startsWith("(call "):
+    emitActionCall(outTree, n, module, states)
+  else:
+    reportError(n.info, "NTLA expected an action call or an `or` of action calls")
+
+proc emitInvariant(outTree: var NifBuilder; module, invRoutine: NifCursor;
+                   states: seq[StateVar]) =
+  let routine = asRoutine(invRoutine)
+  var substitutions: Substitutions = @[]
+  for param in routine.params.children:
+    let name = asLocal(param).name
+    let state = lookupState(states, shortName(name))
+    if not state.hasMore:
+      reportError(param.info, "NTLA invariant parameter has no tlaInit variable with the same name")
+    else:
+      substitutions.add (name.symText, state.symText)
+  var found = false
+  for stmt in routine.body.children:
+    if stmt.stmtKind == AsgnS:
+      let parts = stmt.getChildren
+      if parts.len == 2 and shortName(parts[0]) == "result":
+        emitExpr(outTree, parts[1], substitutions)
+        found = true
+        break
+  if not found:
+    reportError(invRoutine.info, "NTLA invariant must return a boolean expression")
+
+proc generateProof(module: NifCursor): NifBuilder =
+  result = createTree()
+  let mainNode = findRoutine(module, "main")
+  if not mainNode.hasMore:
+    reportError(module.info, "NTLA needs a `main` procedure containing its proof annotations")
+    return
+  let mainRoutine = asRoutine(mainNode)
+  let states = findStateVars(mainNode)
+  if states.len == 0:
+    reportError(mainNode.info, "NTLA proof has no variables marked tlaInit")
+    return
+  let actionMark = findPragma(mainRoutine.body, "tlaAction")
+  let actionExpr = annotationExpr(actionMark)
+  let actionParts = actionExpr.getChildren
+  if actionParts.len < 3 or shortName(actionParts[0]) != "=>":
+    reportError(actionMark.info, "tlaAction must have the form `Next => action`")
+    return
+  let nextName = shortName(actionParts[1])
+  let specMark = findPragma(mainRoutine.body, "tlaSpec")
+  let specExpr = annotationExpr(specMark)
+  let specParts = specExpr.getChildren
+  if specParts.len < 2:
+    reportError(specMark.info, "tlaSpec needs an Init and Next expression")
+    return
+  let initName = shortName(specParts[1])
+  let checkMark = findPragma(mainRoutine.body, "tlaCheck")
+  let checkExpr = annotationExpr(checkMark)
+  let invName = shortName(checkExpr)
+  let invRoutine = findRoutine(module, invName)
+  if not invRoutine.hasMore or not findPragma(asRoutine(invRoutine).pragmas, "tlaInv").hasMore:
+    reportError(checkMark.info, "tlaCheck must name a procedure marked tlaInv")
+    return
+
+  let suffix = mainRoutine.name.symText.split('.')[^1]
+  result.openTree("stmts", module.info)
+  result.openTree("variables", mainNode.info)
+  for state in states: result.addSymUse(state.name.symText, state.name.info)
+  result.closeTree()
+
+  result.openTree("def", mainNode.info)
+  result.addSymDef(initName & ".0." & suffix, mainNode.info)
+  result.openTree("and", mainNode.info)
+  for state in states:
+    result.openTree("prime", state.name.info)
+    result.addSymUse(state.name.symText, state.name.info)
+    emitExpr(result, state.initial, @[])
+    result.closeTree()
+  result.closeTree()
+  result.closeTree()
+
+  result.openTree("def", actionMark.info)
+  result.addSymDef(nextName & ".0." & suffix, actionMark.info)
+  emitActionTree(result, actionParts[2], module, states)
+  result.closeTree()
+
+  result.openTree("def", invRoutine.info)
+  result.addSymDef(invName & ".0." & suffix, invRoutine.info)
+  emitInvariant(result, module, invRoutine, states)
+  result.closeTree()
+
+  result.openTree("spec", specMark.info)
+  result.openTree("always-stutter", specMark.info)
+  result.addSymUse(initName & ".0." & suffix, specMark.info)
+  result.addSymUse(nextName & ".0." & suffix, specMark.info)
+  result.openTree("tuple", specMark.info)
+  for state in states: result.addSymUse(state.name.symText, state.name.info)
+  result.closeTree()
+  result.closeTree()
+  result.closeTree()
+
+  result.openTree("check", checkMark.info)
+  result.addSymUse(invName & ".0." & suffix, checkMark.info)
+  result.closeTree()
+  result.closeTree()
+
+proc runProof(tree: sink NifBuilder; module: NifCursor): string =
+  result = ""
+  try:
+    let proofPath = getTempDir() / ("ntla-" & $hash(module.renderNode) & ".nif")
+    writeFile(proofPath, renderTree(tree))
+    let command = "tlanif '" & proofPath & "'"
+    let execution = execCmdEx(command)
+    result = execution[0]
+    if execution[0].len > 0: stdout.writeLine execution[0]
+    if execution[1] != 0:
+      reportError(module.info, "tlanif failed (exit " & $execution[1] & "): " & execution[0])
+  except:
+    reportError(module.info, "NTLA could not run tlanif")
 
 proc transform(module: NifCursor): NifBuilder =
-  ## Module plugins replace the complete sem-checked module. Keep its typed
-  ## declarations and executable code, removing NTLA's compile-time marks.
+  let proof = generateProof(module)
+  if not hasErrors(): discard runProof(proof, module)
+
   result = createTree()
-  for required in ["tlaInit", "tlaAction", "tlaSpec", "tlaCheck"]:
-    if not module.hasPragma(required):
-      reportError(module.info, "NTLA module is missing a `" & required & "` annotation")
   var input = module
   copyWithoutNtlaPragmas(result, input)
-  if hasErrors():
-    flushErrors(result)
+  if hasErrors(): flushErrors(result)
 
 saveTree transform(loadPluginInput())
