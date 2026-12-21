@@ -5,7 +5,7 @@ import ./[collect, errors, proofgen, proofmodel, semantic]
 type ProofJob = object
   name: string
   path: string
-  source: NifCursor
+  source: LineInfo
 
 proc copyWithoutNtlaPragmas(outTree: var NifBuilder; input: var NifCursor) =
   ## Only inspect pragma entries inside their pragma list; a user symbol with the
@@ -40,9 +40,9 @@ proc prepareProofJobs(module: NifCursor; collected: CollectedModule;
       var tree = generateProof(lowered)
       let path = getTempDir() / ("ntla-" & raw.name & "-" & $index & ".nif")
       writeFile(path, renderTree(tree))
-      jobs.add ProofJob(name: raw.name, path: path, source: raw.function)
+      jobs.add ProofJob(name: raw.name, path: path, source: raw.function.info)
     except:
-      reportNodeError(raw.function, "failed to write the generated proof NIF")
+      reportError(raw.function.info, "failed to write the generated proof NIF")
 
 proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool) =
   ## Strict mode joins all checker processes and forwards their output. Regular
@@ -60,13 +60,13 @@ proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool)
           processes.add (startProcess("tlanif", args = @[job.path],
             options = {poUsePath, poParentStreams}), job)
         except:
-          reportNodeError(job.source, "could not start tlanif for proof `" & job.name & "`")
+          reportError(job.source, "could not start tlanif for proof `" & job.name & "`")
       for (process, job) in processes:
         let exitCode = waitForExit(process)
         close(process)
         if exitCode != 0:
           stdout.writeLine "tlanif proof `" & job.name & "`: failed (exit " & $exitCode & ")"
-          reportNodeError(job.source, "tlanif failed for proof `" & job.name &
+          reportError(job.source, "tlanif failed for proof `" & job.name &
             "` with exit code " & $exitCode)
         else:
           stdout.writeLine "tlanif proof `" & job.name & "`: passed"
@@ -83,13 +83,16 @@ proc launchProofJobs(jobs: seq[ProofJob]; module: NifCursor; strictVerify: bool)
         let launch = execCmdEx("tlanif " & quoteShell(job.path) & " > " &
           quoteShell(resultFile) & " 2>&1 &")
         if launch[1] != 0:
-          reportNodeError(job.source, "could not start background tlanif proof `" & job.name &
+          reportError(job.source, "could not start background tlanif proof `" & job.name &
             "`: " & launch[0])
   except:
     reportNodeError(module, "could not launch the generated tlanif proofs")
 
 proc transform(module: NifCursor): NifBuilder =
-  let collected = collectModule(module)
+  ## Normalize the whole module once. Collection, overload resolution and
+  ## lowering consume this CIR from this point forward.
+  let moduleIR = toIR(module)
+  let collected = collectModule(moduleIR)
   result = createTree()
   result.openTree("stmts", module.info)
   if hasErrors():

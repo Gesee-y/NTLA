@@ -3,7 +3,7 @@
 import plugins
 import nifcore
 import std/strutils
-import ./[collect, global, proofmodel]
+import ./[proofmodel, ir]
 
 proc emitNode(tree: var NifBuilder; value: TlaNode; info: LineInfo) =
   if value.kind == tnInvalid: return
@@ -56,11 +56,12 @@ proc generateProof*(proof: LoweredProof): NifBuilder =
   ## the proof-local short-name mapping already resolved to SymIds.
   result = createTree()
   if proof.init.kind == tnInvalid: return
-  let sourceRoutine = asRoutine(proof.source.function)
-  let suffix = sourceRoutine.name.symText.split('.')[^1]
-  let scope = shortName(sourceRoutine.name)
-  let specExpr = annotationExpr(proof.source.specMark)
-  let initName = shortName(childrenSeq(specExpr)[1])
+  let sourceRoutine = proof.source.function
+  let suffix = sourceRoutine.args[0].name.split('.')[^1]
+  let scope = sourceRoutine.args[0].shortName
+  let specExpr = proof.source.specMark.args[0]
+  let specParts = specExpr.args
+  let initName = specParts[1].shortName
   let nextName = proof.nextName
   let invName = proof.invariantName
   let initDef = initName & "_" & scope & ".0." & suffix

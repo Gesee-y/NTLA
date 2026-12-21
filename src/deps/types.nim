@@ -5,6 +5,7 @@
 import std/[tables, strutils, assertions, sets]
 import plugins
 import ./[global, errors]
+import ./ir
 {.feature: "staticContracts".}
 
 type
@@ -501,6 +502,22 @@ proc collectTypeDecls*(c: var TypeCache, root: NifCursor) =
       discard
     collectTypeDecls(c, n)
     n.skip()
+
+proc collectTypeDecls*(c: var TypeCache, root: CIRNode) =
+  ## The proof pipeline builds overload data from normalized CIR, so later
+  ## phases do not need to revisit Nimony cursors to inspect signatures.
+  if root.kind == cnkFuncDef and root.args.len >= 4:
+    var instance = TypeInst(kind: ProcType,
+      name: root.args[0].name,
+      returnType: root.args[2].name,
+      nameToId: initTable[string, int](), fields: @[])
+    if root.args[1].kind == cnkParams:
+      for parameter in root.args[1].args:
+        if parameter.kind == cnkSymDef and parameter.args.len >= 2:
+          instance.addField TypeField(name: parameter.args[0].name,
+            ty: parameter.args[1].name)
+    c.addInstance(instance)
+  for child in root.args: c.collectTypeDecls(child)
 
 proc resolveProcOverload*(c: TypeCache; shortName: string;
                           argumentTypes: openArray[string]): int =

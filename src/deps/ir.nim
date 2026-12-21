@@ -2,7 +2,7 @@
  # ############################################################ CODE IR ################################################################# #
 # ###################################################################################################################################### #
 
-import std/[strutils, sequtils]
+import std/[strutils, sequtils, assertions]
 import plugins
 import ./[errors, global]
 
@@ -84,7 +84,7 @@ type
     else:
       args*: seq[CIRNode]
 
-proc newCIRNode*(info: LineInfo, kind: static CIRNodeKind): CIRNode {.inline.} = CIRNode(src: info, kind: kind)
+proc newCIRNode*(info: LineInfo, kind: CIRNodeKind): CIRNode {.inline.} = CIRNode(src: info, kind: kind)
 proc add*(a: var CIRNode, b: CIRNode) {.inline.} = a.args.add(b)
 proc newCIRSym*(info: LineInfo, name: string, symId: SymId = SymId(0)): CIRNode {.inline.} =
   addSym(name, symId)
@@ -403,6 +403,9 @@ proc makeCaseIR(c: NifCursor): CIRNode =
     result.add(makeBranchIR(it))
     skip it
 
+proc irTypeName(ty: NifCursor): string
+proc getTypeSymId(ty: NifCursor): SymId
+
 proc makeForIR(c: NifCursor): CIRNode =
   result = newCIRNode(c.info, cnkForStmt)
   var child = firstChild(c)
@@ -428,7 +431,7 @@ proc makeForIR(c: NifCursor): CIRNode =
       skip typ
       var name = symNode.symText
       sd.add(newCIRSym(symNode.info, name, symNode.symId))
-      sd.add(newCIRSym(typ.info, typ.getTypeName, typ.getTypeSymId))
+      sd.add(newCIRSym(typ.info, typ.irTypeName, typ.getTypeSymId))
       v.add(sd)
 
       sec.add(v)
@@ -456,8 +459,24 @@ proc makeForIR(c: NifCursor): CIRNode =
   assert bodyCur.stmtKind == StmtsS, "For loop body should be a statement."
   result.add(toIR(bodyCur))
 
+proc irTypeName(ty: NifCursor): string =
+  result = ""
+  var n = ty
+  while n.typeKind in {SinkT, MutT, LentT, OutT}: inc n
+  case n.typeKind
+  of IT: return "int"
+  of FT: return "float"
+  of UT: return "uint"
+  of CT: return "char"
+  of BoolT: return "bool"
+  else: discard
+  if n.kind == TagLit: inc n
+  if n.kind in {Symbol, SymbolDef}: return n.symText
+  return ""
+
 proc getTypeSymId(ty: NifCursor): SymId =
-  var n = stripTypeWrappers(ty)
+  var n = ty
+  while n.typeKind in {SinkT, MutT, LentT, OutT}: inc n
   if n.kind == DotToken: return SymId(0)
   if n.kind in {Symbol, SymbolDef}: return n.symId
   if n.kind == TagLit:
@@ -539,7 +558,7 @@ proc toIR(n: NifCursor): CIRNode =
     of AconstrX:
       result = newCIRNode(c.info, cnkBracket)
       var it = firstChild(c)
-      result.add(newCIRSym(it.info, it.getTypeName, it.getTypeSymId))
+      result.add(newCIRSym(it.info, it.irTypeName, it.getTypeSymId))
       skip it
       while it.hasMore:
         result.add(toIR(it))
@@ -552,7 +571,7 @@ proc toIR(n: NifCursor): CIRNode =
     of ConvX, HconvX:
       var it = firstChild(c)
       result = newCIRNode(it.info, cnkConv)
-      result.add(newCIRSym(it.info, it.getTypeName, it.getTypeSymId))
+      result.add(newCIRSym(it.info, it.irTypeName, it.getTypeSymId))
       skip it
       result.add(toIR(it))
     of TrueX:
@@ -649,8 +668,8 @@ proc toIR(n: NifCursor): CIRNode =
         skip typ
         var name = symNode.symText
 
-        sd.add(newCIRSym(symNode.info, name))
-        sd.add(newCIRSym(typ.info, typ.getTypeName, typ.getTypeSymId))
+        sd.add(newCIRSym(symNode.info, name, symNode.symId))
+        sd.add(newCIRSym(typ.info, typ.irTypeName, typ.getTypeSymId))
         result.add(sd)
         skip typ
 
@@ -687,7 +706,7 @@ proc toIR(n: NifCursor): CIRNode =
         result = newCIRNode(c.info, cnkFuncDef)
         var symNode = firstChild(c) # Definition of the proc
         let name = symNode.symText
-        result.add(newCIRSym(symNode.info, name))
+        result.add(newCIRSym(symNode.info, name, symNode.symId))
 
         # Skip directly to parameters
         skip symNode
@@ -708,10 +727,9 @@ proc toIR(n: NifCursor): CIRNode =
               let fieldName = field
               skip field
               skip field
-              let pragmas = field
               skip field # pragmas
               let fieldType = field
-              let fieldTyName = fieldType.getTypeName
+              let fieldTyName = fieldType.irTypeName
               
               f.add(newCIRSym(fieldName.info, fieldName.symText, fieldName.symId))
               f.add(newCIRSym(fieldType.info, fieldTyName, fieldType.getTypeSymId))
@@ -725,7 +743,7 @@ proc toIR(n: NifCursor): CIRNode =
         var returnSymId = SymId(0)
         skip retNode # Skip ParamsU to reach return type slot
         if retNode.hasMore and retNode.kind != DotToken:
-          returnType = retNode.getTypeName
+          returnType = retNode.irTypeName
           returnSymId = retNode.getTypeSymId
 
         result.add(newCIRSym(retNode.info, returnType, returnSymId))
@@ -789,7 +807,7 @@ proc toIR(n: NifCursor): CIRNode =
         result = newCIRNode(c.info, cnkInfix)
         let op = if c.stmtKind == IncS: "+=" else: "-="
         var it = firstChild(c)
-        let ty = it.getTypeName()
+        let ty = it.irTypeName()
         result.add(newCIRSym(it.info, op))
         skip it
         result.add(toIR(it))
