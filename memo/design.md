@@ -18,7 +18,7 @@ proc Y(y: var int) =
 proc Z(z: var int) =
   z = (z + 1) mod 40
 
-proc Inv(x, y, z: int): bool {.tlaInv.} =
+proc Inv(x, y, z: int): bool =
   (x >= 0 and x < 50) and
   (y >= 0 and y < 50) and
   (z >= 0 and z < 40)
@@ -36,7 +36,6 @@ proc main() =
 A `tlaAction` is a step that can change the state of a variable, since those state changes may not always be expressible in Nimony, we can directly define it in the pragma without aannotating a function, ntla can just fetch declarations when it sees them used. This way proofs directly grows with your project and stays in sync without getting wrong result because some unannotated proc had some untracked side effects. Function that are not available in the current module fail unless they are assumed to have noAction (`{.tlaAssume: someUnknownFunction(args) => NO_ACTION.}`) which deletes it from the proof. The other ones will be included in the proofs that uses them as intermediate steps
 
 `tlaInit` define a variable and it's initial state, since a proof is local to a function, we can easily reason about the variable and make an accurate transformation to tlanif
-
 `tlaSpec` is just the temporal expression of the proof
 `tlaCheck` is what should be proved.
 

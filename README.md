@@ -48,7 +48,7 @@ proc main() =
 ## Quick API explanation
 
 - `toTLA` extract the proofs from the module
-- `{.tlaAction.}`: Used to define an action that can't be expressed in nim
+- `{.tlaAction.}`: Optional name-to-action alias when `tlaSpec` uses `alwaysStutter(Next, ...)`; direct action calls can appear in `tlaSpec`
 - `{.tlaSpec.}`: Temporal spec of the proof
 - `{.tlaCheck.}`: The condition to validate
 

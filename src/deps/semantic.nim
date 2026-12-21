@@ -120,45 +120,6 @@ proc collectPrimed(value: TlaNode; states: var seq[SymId]) =
     if id notin states: states.add id
   for child in value.children: collectPrimed(child, states)
 
-proc lowerCall(lowering: var Lowering; call: CIRNode): TlaNode =
-  if call.args.len == 0:
-    lowerError(call, "empty call cannot be lowered")
-    return node(tnInvalid)
-  let name = call.args[0].shortName
-  if name == "unchanged":
-    result = operation("unchanged")
-    for index in 1 ..< call.args.len: result.children.add lowerNode(lowering, call.args[index])
-    return
-  let rewrite = assumption(lowering, call)
-  if rewrite.kind != cnkNone:
-    if rewrite.kind == cnkSym and rewrite.shortName == "NO_ACTION":
-      lowerError(call, "NO_ACTION is only valid for an action call")
-      return node(tnInvalid)
-    return lowerNode(lowering, rewrite)
-  let declaration = resolve(lowering, call)
-  if declaration.kind != cnkFuncDef: return node(tnInvalid)
-  let id = declaration.args[0].symId
-  if id in lowering.callStack:
-    lowerError(call, "recursive function or action `" & name & "` is unsupported")
-    return node(tnInvalid)
-  let isAction = declaration.args[2].name == "void"
-  if not bindStateArguments(lowering, declaration, call): return node(tnInvalid)
-  lowering.callStack.add id
-  let body = lowerNode(lowering, declaration.args[3])
-  lowering.callStack.setLen(lowering.callStack.len - 1)
-  if isAction:
-    if id notin lowering.proof.usedActions: lowering.proof.usedActions.add id
-    result = body
-    var changed: seq[SymId] = @[]
-    collectPrimed(body, changed)
-    for state in lowering.proof.states:
-      if state.id notin changed: result.children.add operation("unchanged", symbolNode(state.id))
-  else:
-    let generatedId = genSym()
-    lowering.intermediate.add TlaDefinition(name: name & "_" & lowering.proof.name,
-      id: generatedId, body: body)
-    result = symbolNode(generatedId)
-
 proc lowerNode(lowering: var Lowering; cursor: CIRNode): TlaNode =
   ## Expressions, statements, calls and annotations all share this dispatcher.
   result = node(tnInvalid)
@@ -180,7 +141,44 @@ proc lowerNode(lowering: var Lowering; cursor: CIRNode): TlaNode =
     result = node(tnBoolean)
     result.boolean = cursor.boolVal
   of cnkCall:
-    return lowerCall(lowering, cursor)
+    if cursor.args.len == 0:
+      lowerError(cursor, "empty call cannot be lowered")
+      return node(tnInvalid)
+    let name = cursor.args[0].shortName
+    if name == "unchanged":
+      result = operation("unchanged")
+      for index in 1 ..< cursor.args.len:
+        result.children.add lowerNode(lowering, cursor.args[index])
+      return
+    let callAssumption = assumption(lowering, cursor)
+    if callAssumption.kind != cnkNone:
+      if callAssumption.kind == cnkSym and callAssumption.shortName == "NO_ACTION":
+        lowerError(cursor, "NO_ACTION is only valid for an action call")
+        return node(tnInvalid)
+      return lowerNode(lowering, callAssumption)
+    let declaration = resolve(lowering, cursor)
+    if declaration.kind != cnkFuncDef: return node(tnInvalid)
+    let id = declaration.args[0].symId
+    if id in lowering.callStack:
+      lowerError(cursor, "recursive function or action `" & name & "` is unsupported")
+      return node(tnInvalid)
+    let isAction = declaration.args[2].name == "void"
+    if not bindStateArguments(lowering, declaration, cursor): return node(tnInvalid)
+    lowering.callStack.add id
+    let body = lowerNode(lowering, declaration.args[3])
+    lowering.callStack.setLen(lowering.callStack.len - 1)
+    if isAction:
+      if id notin lowering.proof.usedActions: lowering.proof.usedActions.add id
+      result = body
+      var changed: seq[SymId] = @[]
+      collectPrimed(body, changed)
+      for state in lowering.proof.states:
+        if state.id notin changed: result.children.add operation("unchanged", symbolNode(state.id))
+    else:
+      let generatedId = genSym()
+      lowering.intermediate.add TlaDefinition(name: name & "_" & lowering.proof.name,
+        id: generatedId, body: body)
+      result = symbolNode(generatedId)
   of cnkInfix:
     if cursor.args.len != 3:
       lowerError(cursor, "infix node does not have two operands")
@@ -281,9 +279,24 @@ proc lowerProof*(raw: RawProof; cache: TypeCache): LoweredProof =
   var transition = spec.args[2]
   if transition.kind == cnkCall and transition.args.len == 3 and transition.args[0].shortName == "alwaysStutter":
     let nextRef = transition.args[1]
-    if nextRef.kind in {cnkSym, cnkRSym} and raw.actionMark.kind == cnkTlaAction and raw.actionMark.args.len > 0:
+    let stateTuple = transition.args[2]
+    if stateTuple.kind != cnkSection or stateTuple.args.len != raw.states.len:
+      lowerError(stateTuple, "alwaysStutter must list every tlaInit variable in its state tuple")
+      return
+    for index, state in raw.states:
+      if stateTuple.args[index].shortName != state.name.shortName:
+        lowerError(stateTuple.args[index], "alwaysStutter tuple does not match tlaInit variable order")
+        return
+    if nextRef.kind in {cnkSym, cnkRSym}:
+      if raw.actionMark.kind != cnkTlaAction or raw.actionMark.args.len == 0:
+        lowerError(nextRef, "a named alwaysStutter action needs a matching tlaAction alias")
+        return
       let alias = raw.actionMark.args[0]
-      if alias.kind == cnkInfix and alias.args.len == 3 and alias.args[0].name == "=>": transition = alias.args[2]
+      if alias.kind != cnkInfix or alias.args.len != 3 or alias.args[0].name != "=>" or
+          alias.args[1].shortName != nextRef.shortName:
+        lowerError(raw.actionMark, "tlaAction alias must name the Next symbol used by alwaysStutter")
+        return
+      transition = alias.args[2]
     else:
       transition = nextRef
   result.init = node(tnAnd)
