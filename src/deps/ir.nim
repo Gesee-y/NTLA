@@ -4,15 +4,14 @@
 
 import std/[strutils, sequtils]
 import plugins
-import ./global
+import ./[errors, global]
 
-const MAIN_ENTRY_NAME = "main"
-const SYSTEM_MODULE = "sysvq"
 
 type
   CIRNodeKind* = enum
     cnkNone
-    cnkTlaInit, cnkTlaAction, cnkTlaSpec, cnkTlaCheck, cnkTlaAssume
+    cnkTlaInit, cnkTlaAction, cnkTlaSpec, cnkTlaCheck, cnkTlaAssume,
+    cnkTlaStrictVerify
     cnkStmtList
     cnkSection
     cnkDecl, cnkFuncSig, cnkFuncDef
@@ -89,7 +88,7 @@ proc newCIRNode*(info: LineInfo, kind: static CIRNodeKind): CIRNode {.inline.} =
 proc add*(a: var CIRNode, b: CIRNode) {.inline.} = a.args.add(b)
 proc newCIRSym*(info: LineInfo, name: string, symId: SymId = SymId(0)): CIRNode {.inline.} =
   addSym(name, symId)
-  CIRNode(src: info, kind: cnkSym, na: name)
+  CIRNode(src: info, kind: cnkSym, na: name, symId: symId)
 proc newCIRRSym*(info: LineInfo, name: string, tid: int): CIRNode {.inline.} = 
   setSymType(name, tid)
   CIRNode(src: info, kind: cnkRSym, n: name, tid: tid)
@@ -99,6 +98,7 @@ proc newCIRUintLit*(info: LineInfo, i: uint): CIRNode {.inline.} = CIRNode(src: 
 proc newCIRBoolLit*(info: LineInfo, i: bool): CIRNode {.inline.} = CIRNode(src: info, kind: cnkBoolLit, boolVal: i)
 proc newCIRFloatLit*(info: LineInfo, i: float): CIRNode {.inline.} = CIRNode(src: info, kind: cnkFloatLit, floatVal: i)
 proc info*(c: CIRNode): LineInfo {.inline.} = c.src
+proc shortName*(c: CIRNode): string = c.name.split('.')[0]
 proc name*(c: CIRNode): string =
   case c.kind:
   of cnkSym:
@@ -474,6 +474,7 @@ proc pragmaKind(name: string): CIRNodeKind =
   of "tlaSpec": cnkTlaSpec
   of "tlaCheck": cnkTlaCheck
   of "tlaAssume": cnkTlaAssume
+  of "tlaStrictVerify": cnkTlaStrictVerify
   else: cnkNone
 
 proc collectTlaPragmas(root: NifCursor; output: var seq[CIRNode]) =
@@ -693,10 +694,6 @@ proc toIR(n: NifCursor): CIRNode =
         skip symNode
         skip symNode
         if symNode.otherKind == TypevarsU: return newCIRNode(c.info, cnkEmpty)
-        if symNode.kind != DotToken:
-          # Check to avoid generating IR for system.nim code
-          let fc = firstChild(symNode)
-          if fc.kind in {Symbol, SymbolDef} and lastDotPart(fc.symText).startsWith(SYSTEM_MODULE): return newCIRNode(c.info, cnkEmpty)
         skip symNode
 
         let body = symNode

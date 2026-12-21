@@ -4,26 +4,28 @@
 import std/tables
 import plugins
 import ./types
+import ./ir
 
 type
   StateInfo* = object
-    name*: NifCursor
+    name*: CIRNode
     id*: SymId
     typeName*: string
-    initial*: NifCursor
+    initial*: CIRNode
 
   TlaAssumption* = object
-    source*: NifCursor
-    replacement*: NifCursor
+    source*: CIRNode
+    replacement*: CIRNode
 
   RawProof* = object
-    function*: NifCursor
+    function*: CIRNode
     name*: string
     states*: seq[StateInfo]
     shortToSym*: Table[string, SymId]
     symbolNames*: Table[SymId, string]
     symbolTypes*: Table[SymId, string]
-    actionMark*, specMark*, checkMark*: NifCursor
+    actionMark*, specMark*, checkMark*: CIRNode
+    declarations*: Table[SymId, CIRNode]
     assumptions*: seq[TlaAssumption]
     checkedRoutine*: SymId
     usedActions*, usedFunctions*: seq[SymId]
@@ -33,6 +35,7 @@ type
     proofs*: seq[RawProof]
     cache*: TypeCache
     strictVerify*: bool
+    declarations*: Table[SymId, CIRNode]
 
   TlaNodeKind* = enum
     tnInvalid
