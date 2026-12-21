@@ -25,7 +25,11 @@ proc mappedId(lowering: Lowering; id: SymId): SymId =
 
 proc idOf(lowering: Lowering; symbol: CIRNode): SymId =
   if symbol.kind != cnkSym: return SymId(0)
-  mappedId(lowering, symbol.symId)
+  let id = if symbol.symId == SymId(0):
+    lowering.proof.shortToSym.getOrDefault(symbol.shortName)
+  else:
+    symbol.symId
+  mappedId(lowering, id)
 
 proc expressionType(lowering: Lowering; value: CIRNode): string =
   case value.kind
@@ -245,6 +249,7 @@ proc lowerNode(lowering: var Lowering; cursor: CIRNode): TlaNode =
       else:
         lowerError(branch, "unsupported if branch in action body")
   of cnkReturnStmt:
+    if cursor.args.len > 0 and cursor.args[0].shortName == "result": return node(tnInvalid)
     if cursor.args.len > 0: return lowerNode(lowering, cursor.args[0])
     lowerError(cursor, "return without an expression cannot form a proof expression")
   of cnkVarTy:

@@ -124,6 +124,11 @@ proc isLit*(c: CIRNode): bool =
   return c.kind in {cnkIntLit, cnkUintLit, cnkBoolLit, cnkCharLit, cnkFloatLit}
 proc isLeaf*(c: CIRNode): bool =
   return c.isSymbol or c.isLit or c.kind in {cnkDiscardStmt, cnkEmpty, cnkContinueStmt}
+
+proc sourceName(c: NifCursor): string =
+  if c.kind == Ident: c.identText
+  elif c.kind in {Symbol, SymbolDef}: c.symText
+  else: ""
 proc `==`*(a, b: CIRNode): bool =
   if a.kind != b.kind: return false
   case a.kind:
@@ -315,7 +320,7 @@ proc renderIR*(node: CIRNode, indent: int = 0): string =
 
 proc toInfixOp(c: NifCursor): string =
   result = ""
-  assert c.exprKind in {AddX, SubX, MulX, DivX, AndX, OrX, XorX, EqX, NeqX, LtX, LeX, InfixX}, "Can't get infix op of an unknown operation: `" & renderNode(c) & "`." 
+  assert c.exprKind in {AddX, SubX, MulX, DivX, AndX, OrX, XorX, EqX, NeqX, LtX, LeX, ModX, InfixX}, "Can't get infix op of an unknown operation: `" & renderNode(c) & "`." 
   case c.exprKind:
   of AddX: return "+"
   of SubX: return "-"
@@ -328,7 +333,10 @@ proc toInfixOp(c: NifCursor): string =
   of NeqX: return "!="
   of LeX: return "<="
   of LtX: return "<"
-  of InfixX: return firstChild(c).symText
+  of ModX: return "mod"
+  of InfixX:
+    let op = firstChild(c)
+    return if op.kind == Ident: op.identText else: op.symText
   else: return
 
 proc toPrefixOp(c: NifCursor): string =
@@ -337,18 +345,22 @@ proc toPrefixOp(c: NifCursor): string =
   case c.exprKind:
   of NegX: return "-"
   of NotX: return "not"
-  of PrefixX: return firstChild(c).symText
+  of PrefixX:
+    let op = firstChild(c)
+    return if op.kind == Ident: op.identText else: op.symText
   else: return
 
 proc makeCallIR(c: NifCursor): CIRNode =
   result = newCIRNode(c.info, cnkCall)
   var it = firstChild(c)
-  if it.symText.startsWith("[]="):
+  let calledName = sourceName(it)
+  if calledName.startsWith("[]="):
     result = newCIRNode(c.info, cnkArrAsgnAt)
-  elif it.symText.startsWith("[]"):
+  elif calledName.startsWith("[]"):
     result = newCIRNode(c.info, cnkArrAt)
   else:
-    result.add(newCIRSym(it.info, it.symText, it.symId))
+    result.add(newCIRSym(it.info, calledName,
+      if it.kind in {Symbol, SymbolDef}: it.symId else: SymId(0)))
   skip it
 
   while it.hasMore:
@@ -443,7 +455,7 @@ proc makeForIR(c: NifCursor): CIRNode =
     return
   var it = newCIRNode(iterCur.info, cnkInfix)
   var ic = firstChild(iterCur)
-  let opStr = ic.symText
+  let opStr = toInfixOp(iterCur)
 
   it.add(newCIRSym(ic.info, opStr))
   skip ic # skip op to start operand
@@ -475,37 +487,69 @@ proc pragmaKind(name: string): CIRNodeKind =
   of "tlaStrictVerify": cnkTlaStrictVerify
   else: cnkNone
 
+proc childCursors(root: NifCursor): seq[NifCursor] =
+  result = @[]
+  for child in root.children: result.add child
+
+proc findTlaPragma(root: NifCursor; wanted: string): NifCursor =
+  result = default(NifCursor)
+  if root.kind != TagLit: return
+  if root.tagText == "pragma":
+    let name = firstChild(root)
+    if name.kind in {Symbol, SymbolDef, Ident} and
+        (if name.kind == Ident: name.identText else: name.symText).split('.')[0] == wanted:
+      return root
+    return
+  if root.otherKind == PragmasU:
+    for child in root.children:
+      if child.kind == TagLit and child.otherKind == KvU:
+        let parts = childCursors(child)
+        if parts.len > 0:
+          let text = if parts[0].kind == Ident: parts[0].identText else: parts[0].symText
+          if text.split('.')[0] == wanted: return child
+      elif child.kind in {Symbol, SymbolDef, Ident}:
+        let text = if child.kind == Ident: child.identText else: child.symText
+        if text.split('.')[0] == wanted: return child
+      result = findTlaPragma(child, wanted)
+      if result.hasMore: return
+  elif root.otherKind == KvU:
+    let parts = childCursors(root)
+    if parts.len > 0:
+      let text = if parts[0].kind == Ident: parts[0].identText else: parts[0].symText
+      if text.split('.')[0] == wanted: return root
+    for index in 1 ..< parts.len:
+      result = findTlaPragma(parts[index], wanted)
+      if result.hasMore: return
+  else:
+    for child in root.children:
+      result = findTlaPragma(child, wanted)
+      if result.hasMore: return
+
+proc tlaPragmaExpr(pragma: NifCursor): NifCursor =
+  let parts = childCursors(pragma)
+  if pragma.kind == TagLit and
+      (pragma.otherKind == KvU or pragma.tagText == "pragma") and parts.len > 1:
+    return parts[1]
+  default(NifCursor)
+
 proc collectTlaPragmas(root: NifCursor; output: var seq[CIRNode]) =
   ## Keep only NTLA annotations in the normalized tree. GPU annotations and
   ## unrelated compiler pragmas have no meaning to this frontend.
-  var pending = @[root]
-  while pending.len > 0:
-    let current = pending.pop()
-    if current.kind == TagLit and current.otherKind == KvU:
-      var nameNode = firstChild(current)
-      let name = nameNode.symText.split('.')[0]
-      let kind = pragmaKind(name)
-      if kind != cnkNone:
-        var value = nameNode
-        skip value
-        var annotation = newCIRNode(current.info, kind)
-        if value.hasMore: annotation.add(toIR(value))
-        output.add(annotation)
-        continue
-    elif current.kind in {Symbol, SymbolDef, Ident}:
-      let text = if current.kind == Ident: current.identText else: current.symText
-      let kind = pragmaKind(text.split('.')[0])
-      if kind != cnkNone:
-        output.add(newCIRNode(current.info, kind))
-        continue
-    if current.kind == TagLit:
-      for child in current.children: pending.add(child)
+  for name in ["tlaInit", "tlaAction", "tlaSpec", "tlaCheck", "tlaAssume", "tlaStrictVerify"]:
+    let pragma = findTlaPragma(root, name)
+    if pragma.hasMore:
+      var annotation = newCIRNode(pragma.info, pragmaKind(name))
+      let expression = tlaPragmaExpr(pragma)
+      if expression.hasMore: annotation.add(toIR(expression))
+      output.add(annotation)
 
 proc toIR*(n: NifCursor): CIRNode =
   var c = n
   result = newCIRNode(n.info, cnkEmpty)
   
   case c.kind:
+  of Ident:
+    result = newCIRSym(c.info, c.identText)
   of Symbol, SymbolDef:
     result = newCIRSym(c.info, c.symText, c.symId)
   of DotToken: discard
@@ -559,7 +603,7 @@ proc toIR*(n: NifCursor): CIRNode =
     of FalseX:
       result = newCIRNode(c.info, cnkBoolLit)
       result.boolVal = false
-    of AddX, SubX, MulX, DivX, EqX, NeqX, LtX, LeX, AndX, OrX, XorX:
+    of AddX, SubX, MulX, DivX, EqX, NeqX, LtX, LeX, ModX, AndX, OrX, XorX:
       result = newCIRNode(c.info, cnkInfix)
       var it = firstChild(c)
       result.add(newCIRSym(it.info, c.toInfixOp))
@@ -577,7 +621,7 @@ proc toIR*(n: NifCursor): CIRNode =
     of InfixX:
       result = newCIRNode(c.info, cnkInfix)
       var it = firstChild(c)
-      result.add(newCIRSym(it.info, it.symText))
+      result.add(newCIRSym(it.info, toInfixOp(c)))
       skip it # Skip op
 
       result.add(toIR(it))
@@ -628,6 +672,9 @@ proc toIR*(n: NifCursor): CIRNode =
       it.loopInto:
         result.add(toIR(it))
         skip it
+    of TupX:
+      result = newCIRNode(c.info, cnkSection)
+      for item in c.children: result.add(toIR(item))
     of KvX:
       var it = firstChild(c)
       result = newCIRNode(c.info, cnkKv)

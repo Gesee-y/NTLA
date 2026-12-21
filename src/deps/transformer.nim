@@ -109,7 +109,6 @@ proc transform(module: NifCursor): NifBuilder =
   ## Normalize the whole module once. Collection, overload resolution and
   ## lowering consume this CIR from this point forward.
   let moduleIR = toIR(module)
-  stdout.writeLine("NTLA CIR:\n" & renderIR(moduleIR))
   let collected = collectModule(moduleIR, module)
   result = createTree()
   result.openTree("stmts", module.info)

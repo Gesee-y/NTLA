@@ -1,1 +1,1 @@
-error: Ident not allowed: nonnegative_main_0
+  ... 50000 explored, 51600 seen, |queue|=1600

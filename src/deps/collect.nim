@@ -6,6 +6,7 @@ import ./[ir, proofmodel, types]
 
 proc findMarker(root: CIRNode; kind: CIRNodeKind): CIRNode =
   if root.kind == kind: return root
+  if root.isLeaf: return CIRNode(kind: cnkNone)
   for child in root.args:
     let found = findMarker(child, kind)
     if found.kind != cnkNone: return found
@@ -16,6 +17,7 @@ proc collectAssumptions(root: CIRNode; assumptions: var seq[TlaAssumption]) =
     let mapping = root.args[0]
     if mapping.kind == cnkInfix and mapping.args.len == 3 and mapping.args[0].name == "=>":
       assumptions.add TlaAssumption(source: mapping.args[1], replacement: mapping.args[2])
+  if root.isLeaf: return
   for child in root.args: collectAssumptions(child, assumptions)
 
 proc collectStates(root: CIRNode; proof: var RawProof) =
@@ -34,6 +36,7 @@ proc collectStates(root: CIRNode; proof: var RawProof) =
         proof.shortToSym[name.shortName] = id
         proof.symbolNames[id] = name.name
         proof.symbolTypes[id] = typeName
+  if root.isLeaf: return
   for child in root.args: collectStates(child, proof)
 
 proc collectProof(function: CIRNode; declarations: Table[SymId, CIRNode]): RawProof =
@@ -54,6 +57,7 @@ proc collectProof(function: CIRNode; declarations: Table[SymId, CIRNode]): RawPr
 proc indexRoutines(root: CIRNode; declarations: var Table[SymId, CIRNode]) =
   if root.kind == cnkFuncDef and root.args.len >= 4:
     declarations[root.args[0].symId] = root
+  if root.isLeaf: return
   for child in root.args: indexRoutines(child, declarations)
 
 proc collectModule*(root: CIRNode; typeSource: NifCursor): CollectedModule =

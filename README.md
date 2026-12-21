@@ -48,7 +48,6 @@ proc main() =
 ## Quick API explanation
 
 - `toTLA` extract the proofs from the module
-- ``: mark the invariant to prove, there will soon be no need to use this again
 - `{.tlaAction.}`: Used to define an action that can't be expressed in nim
 - `{.tlaSpec.}`: Temporal spec of the proof
 - `{.tlaCheck.}`: The condition to validate
