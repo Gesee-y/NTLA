@@ -15,7 +15,7 @@ proc Release(locked: var bool; owner: var int) =
   else:
     locked = locked
 
-proc MutexInvariant(locked: bool; owner: int): bool {.tlaInv.} =
+proc MutexInvariant(locked: bool; owner: int): bool =
   not locked or owner == 1
 
 proc MutexProof() =

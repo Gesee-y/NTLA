@@ -15,7 +15,7 @@ proc Z(z: var int) =
 
 func nonnegative(x: int): bool = x >= 0
 
-proc Inv(x, y, z: int): bool {.tlaInv.} =
+proc Inv(x, y, z: int): bool =
   (nonnegative(x) and x < 50) and
   (y >= 0 and y < 50) and
   (z >= 0 and z < 40)

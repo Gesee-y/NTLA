@@ -2,7 +2,7 @@ import ../src/ntla
 toTLA()
 
 proc Toggle(open: var bool) = open = not open
-proc AlwaysValid(open: bool): bool {.tlaInv.} = true
+proc AlwaysValid(open: bool): bool = true
 
 proc BooleanProof() =
   var open {.tlaInit, used.} = false

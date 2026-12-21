@@ -35,7 +35,30 @@ type
     strictVerify*: bool
 
   TlaNodeKind* = enum
-    tnInvalid, tnSymbol, tnInteger, tnBoolean, tnOperator, tnIf, tnPrime, tnAnd, tnOr
+    tnInvalid
+    tnSymbol
+    tnInteger
+    tnBoolean
+    tnOperator
+    tnIf
+    tnPrime
+    tnAnd
+    tnOr
+    tnStmt
+    tnExtends
+    tnConstants
+    tnVariables
+    tnModels
+    tnAssign
+    tnDef
+    tnSpec
+    tnCheck
+    tnAlwaysStutter
+    tnTuple
+    tnCall
+    tnInfix
+    tnEmptySet
+    tnEmptySeq
 
   TlaNode* = object
     children*: seq[TlaNode]
@@ -49,7 +72,10 @@ type
       boolean*: bool
     of tnOperator:
       op*: string
-    of tnIf, tnPrime, tnAnd, tnOr, tnInvalid:
+    of tnIf, tnPrime, tnAnd, tnOr, tnInvalid, tnStmt, tnExtends,
+        tnConstants, tnVariables, tnModels, tnAssign, tnDef, tnSpec,
+        tnCheck, tnAlwaysStutter, tnTuple, tnCall, tnInfix, tnEmptySet,
+        tnEmptySeq:
       discard
 
   TlaDefinition* = object
@@ -61,6 +87,7 @@ type
     source*: RawProof
     name*: string
     nextName*: string
+    invariantName*: string
     init*, next*, invariant*: TlaNode
     intermediate*: seq[TlaDefinition]
 
@@ -84,6 +111,10 @@ proc node*(kind: TlaNodeKind; children: seq[TlaNode] = @[]): TlaNode =
     result = TlaNode(kind: tnOr, children: children)
   of tnInvalid:
     result = TlaNode(kind: tnInvalid, children: children)
+  of tnStmt, tnExtends, tnConstants, tnVariables, tnModels, tnAssign,
+      tnDef, tnSpec, tnCheck, tnAlwaysStutter, tnTuple, tnCall, tnInfix,
+      tnEmptySet, tnEmptySeq:
+    result = TlaNode(kind: kind, children: children)
 
 proc symbolNode*(id: SymId): TlaNode =
   TlaNode(kind: tnSymbol, symbol: id, symbolText: "", children: @[])

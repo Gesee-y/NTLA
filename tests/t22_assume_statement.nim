@@ -7,7 +7,7 @@ proc Step(x: var int) =
   x = x mod 100
 
 proc UnknownStep(x: int) = discard
-proc Nonnegative(x: int): bool {.tlaInv.} = x >= 0
+proc Nonnegative(x: int): bool = x >= 0
 
 proc AssumedProof() =
   var x {.tlaInit, used.} = 0

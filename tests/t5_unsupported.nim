@@ -5,7 +5,7 @@ proc Walk(x: var int) =
   while x < 3:
     x = x + 1
 
-proc Valid(x: int): bool {.tlaInv.} = x >= 0
+proc Valid(x: int): bool = x >= 0
 
 proc UnsupportedProof() =
   var x {.tlaInit, used.} = 0

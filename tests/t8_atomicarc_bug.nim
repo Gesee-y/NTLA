@@ -8,7 +8,7 @@ proc Release(pending: var int; frees: var int) =
   else:
     pending = pending
 
-proc NoLeak(pending: int; frees: int): bool {.tlaInv.} =
+proc NoLeak(pending: int; frees: int): bool =
   pending > 0 or frees == 1
 
 proc AtomicArcBug() =

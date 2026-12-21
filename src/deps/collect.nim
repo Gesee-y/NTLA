@@ -5,7 +5,7 @@ import plugins
 import nifcore
 import ./[global, proofmodel, types]
 
-const NtlaPragmas = ["tlaAction", "tlaInit", "tlaSpec", "tlaInv", "tlaCheck", "tlaAssume", "tlaStrictVerify"]
+const NtlaPragmas = ["tlaAction", "tlaInit", "tlaSpec", "tlaCheck", "tlaAssume", "tlaStrictVerify"]
 
 proc childrenSeq*(n: NifCursor): seq[NifCursor] =
   result = @[]

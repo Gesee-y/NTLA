@@ -14,7 +14,7 @@ proc WrongRelease(locked: var bool; owner: var int) =
   else:
     owner = owner
 
-proc MutexInvariant(locked: bool; owner: int): bool {.tlaInv.} =
+proc MutexInvariant(locked: bool; owner: int): bool =
   not locked or owner == 1
 
 proc MutexBug() =

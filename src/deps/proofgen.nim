@@ -34,6 +34,10 @@ proc emitNode(tree: var NifBuilder; value: TlaNode; info: LineInfo) =
     tree.openTree(if value.kind == tnAnd: "and" else: "or", info)
     for index in 0 ..< value.children.len: emitNode(tree, value.children[index], info)
     tree.closeTree()
+  of tnStmt, tnExtends, tnConstants, tnVariables, tnModels, tnAssign,
+      tnDef, tnSpec, tnCheck, tnAlwaysStutter, tnTuple, tnCall, tnInfix,
+      tnEmptySet, tnEmptySeq:
+    discard
 
 proc emitDefinition(tree: var NifBuilder; name: string; body: TlaNode; info: LineInfo) =
   tree.openTree("def", info)
@@ -58,7 +62,7 @@ proc generateProof*(proof: LoweredProof): NifBuilder =
   let specExpr = annotationExpr(proof.source.specMark)
   let initName = shortName(childrenSeq(specExpr)[1])
   let nextName = proof.nextName
-  let invName = shortName(asRoutine(getDecl(proof.source.checkedRoutine)).name)
+  let invName = proof.invariantName
   let initDef = initName & "_" & scope & ".0." & suffix
   let nextDef = nextName & "_" & scope & ".0." & suffix
   let invDef = invName & "_" & scope & ".0." & suffix

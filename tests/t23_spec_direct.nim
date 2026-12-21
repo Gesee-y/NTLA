@@ -5,7 +5,7 @@ proc Advance(x: var int) =
   if x == 1: x = 0
   else: x = x + 1
 
-proc InRange(x: int): bool {.tlaInv.} = x >= 0 and x <= 1
+proc InRange(x: int): bool = x >= 0 and x <= 1
 
 proc DirectSpecProof() =
   var x {.tlaInit, used.} = 0

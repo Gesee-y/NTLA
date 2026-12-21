@@ -2,7 +2,7 @@ import ../src/ntla
 toTLA()
 
 proc Step(x: var int) = x = x mod 2
-proc InRange(x: int): bool {.tlaInv.} = x >= 0 and x <= 1
+proc InRange(x: int): bool = x >= 0 and x <= 1
 
 proc AssumedExpressionProof() =
   var x {.tlaInit, used.} = 0

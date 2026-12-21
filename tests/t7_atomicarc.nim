@@ -13,7 +13,7 @@ proc Release(count: var int) =
   else:
     count = count
 
-proc RefcountInvariant(count: int): bool {.tlaInv.} =
+proc RefcountInvariant(count: int): bool =
   count >= 0 and count <= 2
 
 proc RefcountProof() =

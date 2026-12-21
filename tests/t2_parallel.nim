@@ -5,10 +5,10 @@ proc Flip(x: var int) =
   if x == 1: x = 0
   else: x = x + 1
 
-proc InRangeX(x: int): bool {.tlaInv.} =
+proc InRangeX(x: int): bool =
   x >= 0 and x < 2
 
-proc InRangeY(y: int): bool {.tlaInv.} =
+proc InRangeY(y: int): bool =
   y >= 0 and y < 2
 
 proc FirstProof() =

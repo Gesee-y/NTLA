@@ -11,7 +11,7 @@ proc ResurrectFromCursor(ownerDead: var bool; pending: var int) =
   else:
     pending = pending
 
-proc NoResurrection(ownerDead: bool; pending: int): bool {.tlaInv.} =
+proc NoResurrection(ownerDead: bool; pending: int): bool =
   not ownerDead or pending == 0
 
 proc AtomicArcCursorBug() =

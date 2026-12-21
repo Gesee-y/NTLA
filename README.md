@@ -30,7 +30,7 @@ proc Z(z: var int) =
 
 func nonnegative(x: int): bool = x >= 0
 
-proc Inv(x, y, z: int): bool {.tlaInv.} =
+proc Inv(x, y, z: int): bool =
   (nonnegative(x) and x < 50) and
   (y >= 0 and y < 50) and
   (z >= 0 and z < 40)
@@ -48,7 +48,7 @@ proc main() =
 ## Quick API explanation
 
 - `toTLA` extract the proofs from the module
-- `{.tlaInv.}`: mark the invariant to prove, there will soon be no need to use this again
+- ``: mark the invariant to prove, there will soon be no need to use this again
 - `{.tlaAction.}`: Used to define an action that can't be expressed in nim
 - `{.tlaSpec.}`: Temporal spec of the proof
 - `{.tlaCheck.}`: The condition to validate

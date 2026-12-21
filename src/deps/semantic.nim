@@ -1,684 +1,409 @@
-## Phase 2: resolve unversioned names through TypeCache, validate each AST node,
-## then lower it to TlaNode. Unsupported nodes always become source-located
-## diagnostics instead of being silently copied or skipped.
+## Phase 2: resolve the source declarations and lower every reachable NIF
+## expression or statement through `lowerNode`. This is the only place that
+## maps Nimony AST nodes to the value AST consumed by the proof generator.
 import std/[strutils, tables]
 import plugins
 import nifcore
 import ./[collect, errors, global, proofmodel, types]
 
 type
-  Substitution = tuple[formal: SymId, actual: NifCursor]
   Lowering = object
     proof: RawProof
     cache: TypeCache
-    nextGenerated: int
+    ## A formal parameter is associated with the state symbol passed at the
+    ## call site. The source expression itself is never rewritten or copied.
+    formalState: Table[SymId, SymId]
     callStack: seq[SymId]
     intermediate: seq[TlaDefinition]
 
-proc symbol(name: NifCursor): TlaNode = symbolNode(nifcore.symId(name))
+proc lowerNode(lowering: var Lowering; cursor: NifCursor): TlaNode
 
 proc operation(name: string; operands: varargs[TlaNode]): TlaNode =
   result = node(tnOperator)
   result.op = name
   for operand in operands: result.children.add operand
 
-proc lowerError(n: NifCursor; message: string) = reportNodeError(n, message)
+proc lowerError(cursor: NifCursor; message: string) =
+  reportNodeError(cursor, message)
 
-proc replaced(substitutions: seq[Substitution]; id: SymId): NifCursor =
-  for substitution in substitutions:
-    if substitution.formal == id: return substitution.actual
-  default(NifCursor)
+proc stateSymbol(lowering: Lowering; id: SymId): SymId =
+  lowering.formalState.getOrDefault(id, id)
 
-proc sameExpression(source, actual: NifCursor;
-                    substitutions: seq[Substitution]): bool =
-  ## Compare source expressions structurally instead of rendering NIF text.
-  ## Formal parameters in an action body are first mapped to proof state names.
-  var resolved = actual
-  if actual.kind in {Symbol, SymbolDef}:
-    let mapped = replaced(substitutions, nifcore.symId(actual))
-    if mapped.hasMore: resolved = mapped
-  if source.kind in {Ident, Symbol, SymbolDef} and resolved.kind in {Ident, Symbol, SymbolDef}:
-    return shortName(source) == shortName(resolved)
-  if source.kind != resolved.kind: return false
-  if source.kind == IntLit: return source.intValue == resolved.intValue
-  if source.kind != TagLit: return source.kind == DotToken
-  if source.exprKind != resolved.exprKind:
-    ## Pragma expressions preserve infix spelling, while typed arithmetic may
-    ## use a dedicated NIF tag such as ModX. Compare their operands structurally.
-    if source.exprKind == InfixX and resolved.exprKind == ModX:
-      let parts = childrenSeq(source)
-      if parts.len == 3 and shortName(parts[0]) == "mod":
-        let binary = asBinaryOp(resolved)
-        return sameExpression(parts[1], binary.operand1, substitutions) and
-          sameExpression(parts[2], binary.operand2, substitutions)
-    if resolved.exprKind == InfixX and source.exprKind == ModX:
-      let parts = childrenSeq(resolved)
-      if parts.len == 3 and shortName(parts[0]) == "mod":
-        let binary = asBinaryOp(source)
-        return sameExpression(binary.operand1, parts[1], substitutions) and
-          sameExpression(binary.operand2, parts[2], substitutions)
-    return false
-  let sourceChildren = childrenSeq(source)
-  let actualChildren = childrenSeq(resolved)
-  if sourceChildren.len != actualChildren.len: return false
-  for index in 0 ..< sourceChildren.len:
-    if not sameExpression(sourceChildren[index], actualChildren[index], substitutions):
-      return false
-  true
+proc stateId(lowering: Lowering; cursor: NifCursor): SymId =
+  result = SymId(0)
+  if cursor.kind in {Symbol, SymbolDef}:
+    return stateSymbol(lowering, nifcore.symId(cursor))
+  if cursor.kind == Ident:
+    return lowering.proof.shortToSym.getOrDefault(cursor.identText)
 
-proc assumptionForExpression(lowering: Lowering; expression: NifCursor;
-                             substitutions: seq[Substitution]): NifCursor =
-  ## Assumptions may replace a call or any other expression; only referenced
-  ## expressions are lowered through their local mapping.
-  result = default(NifCursor)
-  for assume in lowering.proof.assumptions:
-    if sameExpression(assume.source, expression, substitutions):
-      return assume.replacement
-
-proc isNoAction(expression: NifCursor): bool =
-  expression.kind in {Ident, Symbol, SymbolDef} and shortName(expression) == "NO_ACTION"
+proc expressionType(lowering: var Lowering; cursor: NifCursor): string =
+  if cursor.kind == IntLit: return "int"
+  if cursor.kind in {Ident, Symbol, SymbolDef}:
+    let id = stateId(lowering, cursor)
+    return lowering.proof.symbolTypes.getOrDefault(id, "")
+  if cursor.kind != TagLit: return ""
+  case cursor.exprKind
+  of TrueX, FalseX, EqX, NeqX, LeX, LtX, AndX, OrX, NotX: "bool"
+  of AddX, SubX, MulX, DivX:
+    expressionType(lowering, asBinaryOp(cursor).operand1)
+  of InfixX:
+    let parts = childrenSeq(cursor)
+    if parts.len < 3: return ""
+    if shortName(parts[0]) in ["=", "==", "!=", "<>", "<", "<=", ">", ">=", "and", "or"]:
+      return "bool"
+    expressionType(lowering, parts[1])
+  of CallX:
+    let parts = childrenSeq(cursor)
+    if parts.len == 0: return ""
+    var argumentTypes: seq[string] = @[]
+    for i in 1 ..< parts.len: argumentTypes.add expressionType(lowering, parts[i])
+    let index = lowering.cache.resolveProcOverload(shortName(parts[0]), argumentTypes)
+    if index >= 0 and index < lowering.cache.instances.len:
+      return lowering.cache.instances[index].returnType
+    ""
+  else: ""
 
 proc resolveRoutine(lowering: var Lowering; name: string;
                     argumentTypes: openArray[string]; at: NifCursor): NifCursor =
-  ## Pragma identifiers are unversioned source names. TypeCache selects the
-  ## overload first, then the global SymId table supplies stable proof identity.
-  result = default(NifCursor)
-  let typeId = lowering.cache.resolveProcOverload(name, argumentTypes)
-  if typeId < 0 or typeId >= lowering.cache.instances.len:
+  ## Names inside pragmas are unversioned, so use TypeCache for overload
+  ## selection and the module symbol table for the stable declaration cursor.
+  let index = lowering.cache.resolveProcOverload(name, argumentTypes)
+  if index < 0 or index >= lowering.cache.instances.len:
     lowerError(at, "cannot resolve `" & name & "` for argument types [" &
-      argumentTypes.join(", ") & "]; add a matching tlaAssume, or use NO_ACTION when it has no proof effect")
+      argumentTypes.join(", ") & "]; add a tlaAssume mapping for this expression")
     return default(NifCursor)
-  let symbolName = lowering.cache.instances[typeId].name
-  let id = getSymId(symbolName)
+  let instance = lowering.cache.instances[index]
+  let id = getSymId(instance.name)
   if not hasDecl(id):
     lowerError(at, "resolved declaration for `" & name & "` is missing from the module symbol table")
     return default(NifCursor)
   lowering.proof.overloadToSym[name & "(" & argumentTypes.join(",") & ")"] = id
   lowering.proof.shortToSym[name] = id
+  lowering.proof.symbolNames[id] = instance.name
+  lowering.proof.symbolTypes[id] = instance.returnType
   if id notin lowering.proof.usedFunctions: lowering.proof.usedFunctions.add id
-  lowering.proof.symbolNames[id] = symbolName
-  lowering.proof.symbolTypes[id] = lowering.cache.instances[typeId].returnType
   getDecl(id)
 
-proc expressionType(lowering: var Lowering; expression: NifCursor;
-                    substitutions: seq[Substitution]): string
-proc lowerExpression(lowering: var Lowering; expression: NifCursor;
-                     substitutions: seq[Substitution]): TlaNode
+proc sameExpression(lowering: Lowering; source, actual: NifCursor): bool =
+  ## Match a pragma expression to typed NIF by structure, accounting for
+  ## overload-resolved formal symbols and Nimony's typed ModX node.
+  if source.kind in {Ident, Symbol, SymbolDef} and actual.kind in {Ident, Symbol, SymbolDef}:
+    let sourceName = shortName(source)
+    let actualId = stateId(lowering, actual)
+    let mappedName = lowering.proof.symbolNames.getOrDefault(actualId, "")
+    if mappedName.len > 0:
+      return sourceName == mappedName.split('.')[0]
+    return sourceName == shortName(actual)
+  if source.kind != actual.kind: return false
+  if source.kind == IntLit: return source.intValue == actual.intValue
+  if source.kind != TagLit: return source.kind == DotToken
+  if source.exprKind == InfixX and actual.exprKind == ModX:
+    let parts = childrenSeq(source)
+    if parts.len == 3 and shortName(parts[0]) == "mod":
+      let binary = asBinaryOp(actual)
+      return sameExpression(lowering, parts[1], binary.operand1) and
+        sameExpression(lowering, parts[2], binary.operand2)
+  if source.exprKind != actual.exprKind: return false
+  let left = childrenSeq(source)
+  let right = childrenSeq(actual)
+  if left.len != right.len: return false
+  for index in 0 ..< left.len:
+    if not sameExpression(lowering, left[index], right[index]): return false
+  true
 
-proc expressionType(lowering: var Lowering; expression: NifCursor;
-                    substitutions: seq[Substitution]): string =
-  result = ""
-  if expression.kind == Ident:
-    let id = lowering.proof.shortToSym.getOrDefault(expression.identText)
-    return lowering.proof.symbolTypes.getOrDefault(id, "")
-  if expression.kind in {Symbol, SymbolDef}:
-    let actual = replaced(substitutions, nifcore.symId(expression))
-    if actual.hasMore and (actual.kind != Symbol or nifcore.symId(actual) != nifcore.symId(expression)):
-      return expressionType(lowering, actual, substitutions)
-    return lowering.proof.symbolTypes.getOrDefault(nifcore.symId(expression), "")
-  if expression.kind == IntLit: return "int"
-  if expression.kind != TagLit: return ""
-  case expression.exprKind
-  of TrueX, FalseX, EqX, NeqX, LeX, LtX, AndX, OrX, NotX:
-    return "bool"
-  of AddX, SubX, MulX, DivX:
-    return expressionType(lowering, asBinaryOp(expression).operand1, substitutions)
-  of InfixX:
-    let parts = childrenSeq(expression)
-    if parts.len >= 3:
-      let operatorName = shortName(parts[0])
-      if operatorName in ["=", "==", "!=", "<>", "<", "<=", ">", ">=", "and", "or"]:
-        return "bool"
-      return expressionType(lowering, parts[1], substitutions)
-  of CallX:
-    let parts = childrenSeq(expression)
-    if parts.len >= 1:
-      var argumentTypes: seq[string] = @[]
-      for i in 1 ..< parts.len:
-        argumentTypes.add expressionType(lowering, parts[i], substitutions)
-      let typeId = lowering.cache.resolveProcOverload(shortName(parts[0]), argumentTypes)
-      if typeId >= 0 and typeId < lowering.cache.instances.len:
-        return lowering.cache.instances[typeId].returnType
-  else:
-    discard
-  ""
+proc assumed(lowering: Lowering; cursor: NifCursor): NifCursor =
+  for mapping in lowering.proof.assumptions:
+    if sameExpression(lowering, mapping.source, cursor): return mapping.replacement
+  default(NifCursor)
 
-proc lowerHelperCall(lowering: var Lowering; call: NifCursor;
-                     substitutions: seq[Substitution]): TlaNode =
-  result = node(tnInvalid)
+proc isNoAction(cursor: NifCursor): bool =
+  cursor.kind in {Ident, Symbol, SymbolDef} and shortName(cursor) == "NO_ACTION"
+
+proc bindStateArguments(lowering: var Lowering; routine: Routine; call: NifCursor): bool =
+  ## Action/check parameters name proof variables directly. Record symbol IDs
+  ## once so all expression lowering can resolve them without AST substitution.
   let parts = childrenSeq(call)
-  if parts.len == 0:
-    lowerError(call, "empty function call cannot be lowered")
-    return
-  if shortName(parts[0]) == "unchanged":
-    result = operation("unchanged")
-    for index in 1 ..< parts.len:
-      result.children.add lowerExpression(lowering, parts[index], substitutions)
-    return
-  let assumed = assumptionForExpression(lowering, call, substitutions)
-  if assumed.hasMore:
-    if isNoAction(assumed):
-      lowerError(call, "NO_ACTION assumption is only valid for an action call")
-      return
-    return lowerExpression(lowering, assumed, substitutions)
-  let name = shortName(parts[0])
-  var argumentTypes: seq[string] = @[]
-  for i in 1 ..< parts.len:
-    argumentTypes.add expressionType(lowering, parts[i], substitutions)
-  let routineNode = resolveRoutine(lowering, name, argumentTypes, call)
-  if not routineNode.hasMore: return
-  let routine = asRoutine(routineNode)
-  let routineId = nifcore.symId(routine.name)
-  if routineNode.stmtKind == ProcS:
-    lowerError(call, "procedure `" & name & "` cannot be used as a value expression")
-    return
-  if routineId in lowering.callStack:
-    lowerError(call, "recursive helper function `" & name & "` is unsupported")
-    return
-  var functionSubstitutions = substitutions
-  var argIndex = 1
-  for parameter in routine.params.children:
-    if argIndex >= parts.len:
-      lowerError(call, "function `" & name & "` received too few arguments")
-      return
-    functionSubstitutions.add (nifcore.symId(asLocal(parameter).name), parts[argIndex])
-    inc argIndex
-  if argIndex != parts.len:
-    lowerError(call, "function `" & name & "` received too many arguments")
-    return
+  var parameters: seq[NifCursor] = @[]
+  for parameter in routine.params.children: parameters.add parameter
+  if parameters.len != parts.len - 1:
+    lowerError(call, "call argument count does not match the resolved declaration")
+    return false
+  for index, parameter in parameters:
+    let actual = parts[index + 1]
+    let id = stateId(lowering, actual)
+    if id notin lowering.proof.symbolTypes:
+      lowerError(actual, "this call argument must name a tlaInit proof variable")
+      return false
+    lowering.formalState[nifcore.symId(asLocal(parameter).name)] = id
+  true
 
-  var returnExpr = default(NifCursor)
-  for statement in routine.body.children:
-    case statement.stmtKind
-    of AsgnS:
-      let assignment = childrenSeq(statement)
-      if assignment.len == 2 and shortName(assignment[0]) == "result":
-        returnExpr = assignment[1]
-      else:
-        lowerError(statement, "helper functions may only assign to `result` before returning")
-      break
-    of RetS:
-      returnExpr = firstChild(statement)
-      break
-    of ResultS:
-      continue
-    else:
-      lowerError(statement, "helper function contains an unsupported statement before its return")
-      break
-  if not returnExpr.hasMore:
-    lowerError(routineNode, "helper function `" & name & "` has no value return")
-    return
-
-  ## tlanif definitions have no source-level parameter list, so specialize a
-  ## helper at its call site by substituting the actual expressions first.
-  let generatedName = name & "_" & lowering.proof.name & "_" & $lowering.nextGenerated
-  inc lowering.nextGenerated
-  lowering.callStack.add routineId
-  let body = lowerExpression(lowering, returnExpr, functionSubstitutions)
-  lowering.callStack.setLen(lowering.callStack.len - 1)
-  let generatedId = genSym()
-  lowering.intermediate.add TlaDefinition(name: generatedName, id: generatedId, body: body)
-  result = symbolNode(generatedId)
-
-proc lowerExpression(lowering: var Lowering; expression: NifCursor;
-                     substitutions: seq[Substitution]): TlaNode =
-  result = node(tnInvalid)
-  let assumed = assumptionForExpression(lowering, expression, substitutions)
-  if assumed.hasMore and not sameExpression(assumed, expression, substitutions):
-    return lowerExpression(lowering, assumed, substitutions)
-  if expression.kind == Ident:
-    let id = lowering.proof.shortToSym.getOrDefault(expression.identText)
-    if id == SymId(0):
-      lowerError(expression, "untyped identifier `" & expression.identText &
-        "` does not name a tlaInit proof variable")
-      return
-    return symbolNode(id)
-  if expression.kind in {Symbol, SymbolDef}:
-    let id = nifcore.symId(expression)
-    let actual = replaced(substitutions, id)
-    if actual.hasMore and (actual.kind != Symbol or nifcore.symId(actual) != id):
-      return lowerExpression(lowering, actual, substitutions)
-    return symbol(expression)
-  if expression.kind == IntLit:
-    result = node(tnInteger)
-    result.integer = expression.intValue
-    return
-  if expression.kind != TagLit:
-    lowerError(expression, "expected a typed expression, found an unsupported NIF token")
-    return
-
-  case expression.exprKind
-  of TrueX, FalseX:
-    result = node(tnBoolean)
-    result.boolean = expression.exprKind == TrueX
-  of InfixX:
-    let parts = childrenSeq(expression)
-    if parts.len < 3:
-      lowerError(expression, "infix expression is missing an operand")
-      return
-    let operatorName = shortName(parts[0])
-    let operatorTag = case operatorName
-      of "and": "and"
-      of "or": "or"
-      of "=", "==": "eq"
-      of "!=", "<>": "neq"
-      of "<": "lt"
-      of "<=": "le"
-      of ">": "gt"
-      of ">=": "ge"
-      of "+": "plus"
-      of "-": "minus"
-      of "*": "mul"
-      of "div": "div"
-      of "mod": ""
-      else: ""
-    if operatorTag.len == 0:
-      lowerError(parts[0], "operator `" & operatorName & "` is not supported by tlanif")
-      return
-    result = operation(operatorTag,
-      lowerExpression(lowering, parts[1], substitutions),
-      lowerExpression(lowering, parts[2], substitutions))
-  of AddX, SubX, MulX, DivX, EqX, NeqX, LeX, LtX:
-    let operationNode = asBinaryOp(expression)
-    let operatorTag = case expression.exprKind
-      of AddX: "plus"
-      of SubX: "minus"
-      of MulX: "mul"
-      of DivX: "div"
-      of EqX: "eq"
-      of NeqX: "neq"
-      of LeX: "le"
-      of LtX: "lt"
-      else: ""
-    result = operation(operatorTag,
-      lowerExpression(lowering, operationNode.operand1, substitutions),
-      lowerExpression(lowering, operationNode.operand2, substitutions))
-  of AndX, OrX:
-    result = node(if expression.exprKind == AndX: tnAnd else: tnOr)
-    for child in expression.children: result.children.add lowerExpression(lowering, child, substitutions)
-  of NotX:
-    result = operation("not", lowerExpression(lowering, firstChild(expression), substitutions))
-  of ExprX:
-    result = lowerExpression(lowering, firstChild(expression), substitutions)
-  of CallX:
-    result = lowerHelperCall(lowering, expression, substitutions)
-  of ModX:
-    lowerError(expression, "modulo is unsupported by tlanif; replace it with a supported expression or tlaAssume")
-  else:
-    lowerError(expression, "expression kind `" & $expression.exprKind & "` is not supported by tlanif")
-
-proc lowerActionBody(lowering: var Lowering; body: NifCursor;
-                     substitutions: seq[Substitution]): TlaNode
-proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode
-
-proc collectPrimedStates(value: TlaNode; states: var seq[SymId]) =
-  ## Read the delta from lowered actions, so only state variables that this
-  ## step actually changes are primed. Explicit assume relations count too.
-  if value.kind == tnPrime and value.children.len > 0 and
-      value.children[0].kind == tnSymbol:
+proc collectPrimed(value: TlaNode; states: var seq[SymId]) =
+  if value.kind == tnPrime and value.children.len > 0 and value.children[0].kind == tnSymbol:
     let id = value.children[0].symbol
     if id notin states: states.add id
-  elif value.kind == tnOperator and value.op == "unchanged":
-    for child in value.children:
-      if child.kind == tnSymbol and child.symbol notin states:
-        states.add child.symbol
-  for child in value.children: collectPrimedStates(child, states)
+  for child in value.children: collectPrimed(child, states)
 
-proc lowerIfBranch(lowering: var Lowering; branches: seq[IfBranch]; index: int;
-                   substitutions: seq[Substitution]): TlaNode =
-  result = node(tnInvalid)
-  if index >= branches.len or branches[index].isElse:
-    if index < branches.len: return lowerActionBody(lowering, branches[index].body, substitutions)
-    return node(tnAnd)
-  let branch = branches[index]
-  result = node(tnIf, @[
-    lowerExpression(lowering, branch.cond, substitutions),
-    lowerActionBody(lowering, branch.body, substitutions),
-    lowerIfBranch(lowering, branches, index + 1, substitutions)
-  ])
-
-proc lowerActionStatement(lowering: var Lowering; statement: NifCursor;
-                          substitutions: seq[Substitution]): TlaNode =
-  result = node(tnInvalid)
-  case statement.stmtKind
-  of AsgnS:
-    let assignment = childrenSeq(statement)
-    if assignment.len != 2:
-      lowerError(statement, "assignment must have exactly a target and a value")
-      return
-    let target = assignment[0]
-    let targetId = nifcore.symId(target)
-    let actual = replaced(substitutions, targetId)
-    var finalId = targetId
-    if actual.kind in {Symbol, SymbolDef}:
-      finalId = nifcore.symId(actual)
-    elif actual.kind == Ident:
-      finalId = lowering.proof.shortToSym.getOrDefault(actual.identText)
-    if finalId notin lowering.proof.symbolTypes:
-      lowerError(target, "assignment target is not a tlaInit proof variable")
-      return
-    result = node(tnPrime, @[
-      symbolNode(finalId),
-      lowerExpression(lowering, assignment[1], substitutions)
-    ])
-  of IfS:
-    var branches: seq[IfBranch] = @[]
-    for branch in statement.asIfStmt.branches: branches.add branch
-    if branches.len == 0:
-      lowerError(statement, "if statement has no branches")
-      return
-    result = lowerIfBranch(lowering, branches, 0, substitutions)
-  of PragmaxS:
-    ## An attached tlaAssume replaces the wrapped source block with the
-    ## supplied TLA relation; the block itself is deliberately not traversed.
-    let parts = childrenSeq(statement)
-    if parts.len < 2:
-      lowerError(statement, "tlaAssume block is missing its attached body")
-      return
-    let marker = findPragma(parts[0], "tlaAssume")
-    if not marker.hasMore:
-      lowerError(statement, "only tlaAssume blocks are supported in action procedures")
-      return
-    let assumption = annotationExpr(marker)
-    if assumption.exprKind == InfixX:
-      let mapping = childrenSeq(assumption)
-      if mapping.len == 3 and shortName(mapping[0]) == "=>":
-        result = lowerExpression(lowering, mapping[2], substitutions)
-        return
-    result = lowerExpression(lowering, assumption, substitutions)
-  of CallS:
-    let parts = childrenSeq(statement)
-    if parts.len > 0:
-      let assumed = assumptionForExpression(lowering, statement, substitutions)
-      if assumed.hasMore:
-        if isNoAction(assumed): return node(tnAnd)
-        result = lowerExpression(lowering, assumed, substitutions)
-        return
-    lowerError(statement,
-      "procedure call in an action body needs a translatable body or a matching tlaAssume")
-  else:
-    lowerError(statement, "statement kind `" & $statement.stmtKind &
-      "` is unsupported in an action procedure; summarize it with tlaAssume")
-
-proc lowerActionBody(lowering: var Lowering; body: NifCursor;
-                     substitutions: seq[Substitution]): TlaNode =
-  result = node(tnAnd)
-  if body.kind != TagLit:
-    lowerError(body, "action procedure body is not a statement list")
-    return
-  let statements = childrenSeq(body)
-  var index = 0
-  while index < statements.len:
-    let statement = statements[index]
-    if statement.stmtKind == PragmasS:
-      let marker = findPragma(statement, "tlaAssume")
-      if not marker.hasMore:
-        lowerError(statement, "only tlaAssume markers are supported in action procedures")
-        inc index
-        continue
-      let assumption = annotationExpr(marker)
-      if assumption.exprKind == InfixX:
-        let mapping = childrenSeq(assumption)
-        if mapping.len == 3 and shortName(mapping[0]) == "=>":
-          let nextIndex = index + 1
-          if nextIndex >= statements.len or
-              shortName(firstChild(statements[nextIndex])) != shortName(mapping[1]):
-            lowerError(statement, "tlaAssume expression does not match the following action statement")
-            inc index
-            continue
-          if not isNoAction(mapping[2]):
-            result.children.add lowerExpression(lowering, mapping[2], substitutions)
-          index += 2
-          continue
-      ## Nimony supports a standalone marker before the source statement. The
-      ## marker supplies that statement's relation, so the body is not lowered.
-      result.children.add lowerExpression(lowering, assumption, substitutions)
-      index += 2
-      continue
-    result.children.add lowerActionStatement(lowering, statement, substitutions)
-    inc index
-
-proc lowerActionCall(lowering: var Lowering; call: NifCursor): TlaNode =
-  ## Only procedures reachable from the transition relation become proof steps.
-  ## Their ordinary Nim declarations need no TLA-specific marker.
-  result = node(tnInvalid)
-  let parts = childrenSeq(call)
+proc lowerCall(lowering: var Lowering; cursor: NifCursor): TlaNode =
+  let parts = childrenSeq(cursor)
   if parts.len == 0:
-    lowerError(call, "transition relation contains an empty action call")
+    lowerError(cursor, "empty call cannot be lowered")
+    return node(tnInvalid)
+  let name = shortName(parts[0])
+  if name == "unchanged":
+    result = operation("unchanged")
+    for index in 1 ..< parts.len: result.children.add lowerNode(lowering, parts[index])
     return
-  let assumed = assumptionForExpression(lowering, call, @[])
-  if assumed.hasMore:
-    if isNoAction(assumed): return node(tnInvalid)
-    return lowerExpression(lowering, assumed, @[])
-  let actionName = shortName(parts[0])
-  if actionName in ["always", "eventually", "leadsTo", "weakFairness", "strongFairness"]:
-    lowerError(call, "temporal operator `" & actionName &
-      "` is unsupported by the current tlaSpec lowering")
-    return
+  let rewrite = assumed(lowering, cursor)
+  if rewrite.hasMore:
+    if isNoAction(rewrite):
+      lowerError(cursor, "NO_ACTION is valid only for an action call")
+      return node(tnInvalid)
+    return lowerNode(lowering, rewrite)
   var argumentTypes: seq[string] = @[]
-  var stateArguments = true
-  for i in 1 ..< parts.len:
-    let stateId = lowering.proof.shortToSym.getOrDefault(shortName(parts[i]))
-    if stateId == SymId(0):
-      stateArguments = false
-      argumentTypes.add expressionType(lowering, parts[i], @[])
-    else:
-      argumentTypes.add lowering.proof.symbolTypes.getOrDefault(stateId, "")
-  let declaration = resolveRoutine(lowering, actionName, argumentTypes, call)
-  if not declaration.hasMore: return
-  if not stateArguments:
-    lowerError(call, "action arguments must name tlaInit proof variables")
-    return
+  for index in 1 ..< parts.len: argumentTypes.add expressionType(lowering, parts[index])
+  let declaration = resolveRoutine(lowering, name, argumentTypes, cursor)
+  if not declaration.hasMore: return node(tnInvalid)
   let routine = asRoutine(declaration)
   let id = nifcore.symId(routine.name)
-  if declaration.stmtKind != ProcS:
-    lowerError(parts[0], "action call `" & actionName & "` must resolve to a procedure")
-    return
-  if id notin lowering.proof.usedActions: lowering.proof.usedActions.add id
-  var substitutions: seq[Substitution] = @[]
-  var argumentIndex = 1
-  for parameter in routine.params.children:
-    if argumentIndex >= parts.len:
-      lowerError(call, "action `" & actionName & "` received too few arguments")
-      return
-    substitutions.add (nifcore.symId(asLocal(parameter).name), parts[argumentIndex])
-    inc argumentIndex
-  if argumentIndex != parts.len:
-    lowerError(call, "action `" & actionName & "` received too many arguments")
-    return
-  result = lowerActionBody(lowering, routine.body, substitutions)
-  var changed: seq[SymId] = @[]
-  collectPrimedStates(result, changed)
-  var untouched: seq[TlaNode] = @[]
-  for state in lowering.proof.states:
-    if state.id notin changed: untouched.add symbolNode(state.id)
-  if untouched.len > 0:
-    var unchanged = node(tnOperator)
-    unchanged.op = "unchanged"
-    unchanged.children = untouched
-    result.children.add unchanged
-
-proc lowerAction(lowering: var Lowering; expression: NifCursor): TlaNode =
-  result = node(tnInvalid)
-  if expression.kind == TagLit and expression.exprKind in {ExprX, ParX}:
-    return lowerAction(lowering, firstChild(expression))
-  if expression.kind == TagLit and expression.exprKind == InfixX:
-    let parts = childrenSeq(expression)
-    if parts.len == 3 and shortName(parts[0]) == "or":
-      let left = lowerAction(lowering, parts[1])
-      let right = lowerAction(lowering, parts[2])
-      if left.kind == tnInvalid: return right
-      if right.kind == tnInvalid: return left
-      return node(tnOr, @[left, right])
-  if expression.kind == TagLit and expression.exprKind == CallX:
-    return lowerActionCall(lowering, expression)
-  lowerError(expression, "expected an action call or an `or` of action calls")
-
-proc lowerInvariant(lowering: var Lowering; declaration: NifCursor;
-                    checkArgs: seq[NifCursor]): TlaNode =
-  ## Match check parameters to the proof's state by short name, then lower the
-  ## selected routine body with the exact state SymIds collected in phase 1.
-  result = node(tnInvalid)
-  let routine = asRoutine(declaration)
-  var substitutions: seq[Substitution] = @[]
-  var parameterIndex = 0
-  for parameter in routine.params.children:
-    let local = asLocal(parameter)
-    var actual = default(NifCursor)
-    if checkArgs.len > 0:
-      if parameterIndex < checkArgs.len: actual = checkArgs[parameterIndex]
-      inc parameterIndex
-    else:
-      let stateId = lowering.proof.shortToSym.getOrDefault(shortName(local.name))
-      if stateId != SymId(0):
-        for state in lowering.proof.states:
-          if state.id == stateId: actual = state.name
-    var id = SymId(0)
-    if actual.kind in {Symbol, SymbolDef}:
-      id = nifcore.symId(actual)
-    elif actual.kind == Ident:
-      id = lowering.proof.shortToSym.getOrDefault(actual.identText)
-    if id == SymId(0):
-      lowerError(parameter, "tlaCheck argument does not name a tlaInit proof variable")
-      continue
+  if id in lowering.callStack:
+    lowerError(cursor, "recursive function or action `" & name & "` cannot be represented in this proof")
+    return node(tnInvalid)
+  if declaration.stmtKind == ProcS:
+    if not bindStateArguments(lowering, routine, cursor): return node(tnInvalid)
+    if id notin lowering.proof.usedActions: lowering.proof.usedActions.add id
+    let body = lowerNode(lowering, routine.body)
+    var changed: seq[SymId] = @[]
+    collectPrimed(body, changed)
+    result = body
     for state in lowering.proof.states:
-      if state.id == id:
-        substitutions.add (nifcore.symId(local.name), actual)
-        break
-  var expression = default(NifCursor)
-  for statement in routine.body.children:
-    case statement.stmtKind
-    of AsgnS:
-      let parts = childrenSeq(statement)
-      if parts.len == 2 and shortName(parts[0]) == "result": expression = parts[1]
-      else: lowerError(statement, "invariant body may only assign its return value")
-      break
-    of RetS:
-      expression = firstChild(statement)
-      break
-    of ResultS:
-      continue
-    else:
-      lowerError(statement, "invariant contains an unsupported statement")
-  if not expression.hasMore:
-    lowerError(declaration, "invariant has no boolean return expression")
+      if state.id notin changed: result.children.add operation("unchanged", symbolNode(state.id))
     return
-  lowerExpression(lowering, expression, substitutions)
+
+  if not bindStateArguments(lowering, routine, cursor): return node(tnInvalid)
+  lowering.callStack.add id
+  let body = lowerNode(lowering, declaration)
+  lowering.callStack.setLen(lowering.callStack.len - 1)
+  let generatedId = genSym()
+  lowering.intermediate.add TlaDefinition(name: name & "_" & lowering.proof.name,
+    id: generatedId, body: body)
+  symbolNode(generatedId)
+
+proc lowerNode(lowering: var Lowering; cursor: NifCursor): TlaNode =
+  ## All source constructs enter through this dispatcher. Expressions lower by
+  ## exprKind, statements by stmtKind, and calls resolve from their declarations.
+  result = node(tnInvalid)
+  let rewrite = assumed(lowering, cursor)
+  if rewrite.hasMore and not sameExpression(lowering, rewrite, cursor):
+    return lowerNode(lowering, rewrite)
+
+  if cursor.kind in {Ident, Symbol, SymbolDef}:
+    let id = stateId(lowering, cursor)
+    if id in lowering.proof.symbolTypes: return symbolNode(id)
+    lowerError(cursor, "identifier does not resolve to a tlaInit variable or generated definition")
+    return
+  if cursor.kind == IntLit:
+    result = node(tnInteger)
+    result.integer = cursor.intValue
+    return
+  if cursor.kind != TagLit:
+    lowerError(cursor, "unsupported NIF token in proof expression")
+    return
+
+  case cursor.stmtKind
+  of AsgnS:
+    let parts = childrenSeq(cursor)
+    if parts.len != 2:
+      lowerError(cursor, "assignment must have exactly a target and a value")
+      return
+    let id = stateId(lowering, parts[0])
+    if id notin lowering.proof.symbolTypes:
+      if shortName(parts[0]) == "result": return lowerNode(lowering, parts[1])
+      lowerError(parts[0], "assignment target is not a tlaInit proof variable")
+      return
+    return node(tnPrime, @[symbolNode(id), lowerNode(lowering, parts[1])])
+  of RetS:
+    return lowerNode(lowering, firstChild(cursor))
+  of ResultS:
+    return node(tnInvalid)
+  of IfS:
+    var branches: seq[IfBranch] = @[]
+    for branch in cursor.asIfStmt.branches: branches.add branch
+    if branches.len == 0:
+      lowerError(cursor, "if statement has no branches")
+      return
+    result = node(tnAnd)
+    for index in countdown(branches.high, 0):
+      let branch = branches[index]
+      if branch.isElse: result = lowerNode(lowering, branch.body)
+      else: result = node(tnIf, @[lowerNode(lowering, branch.cond), lowerNode(lowering, branch.body), result])
+    return
+  of PragmasS:
+    let marker = findPragma(cursor, "tlaAssume")
+    if not marker.hasMore:
+      lowerError(cursor, "unsupported pragma in a proof action body")
+      return
+    let mapping = annotationExpr(marker)
+    if mapping.exprKind == InfixX:
+      let pair = childrenSeq(mapping)
+      if pair.len == 3 and shortName(pair[0]) == "=>": return lowerNode(lowering, pair[2])
+    return lowerNode(lowering, mapping)
+  of PragmaxS:
+    let parts = childrenSeq(cursor)
+    if parts.len < 2 or not findPragma(parts[0], "tlaAssume").hasMore:
+      lowerError(cursor, "only tlaAssume can summarize an unsupported statement block")
+      return
+    let expr = annotationExpr(findPragma(parts[0], "tlaAssume"))
+    if expr.exprKind == InfixX:
+      let pair = childrenSeq(expr)
+      if pair.len == 3 and shortName(pair[0]) == "=>": return lowerNode(lowering, pair[2])
+    return lowerNode(lowering, expr)
+  of CallS:
+    return lowerCall(lowering, cursor)
+  of StmtsS:
+    result = node(tnAnd)
+    let statements = childrenSeq(cursor)
+    var index = 0
+    while index < statements.len:
+      let statement = statements[index]
+      if statement.stmtKind == PragmasS:
+        let marker = findPragma(statement, "tlaAssume")
+        if marker.hasMore:
+          let mapping = annotationExpr(marker)
+          if mapping.exprKind == InfixX:
+            let pair = childrenSeq(mapping)
+            if pair.len == 3 and shortName(pair[0]) == "=>":
+              if index + 1 >= statements.len or not sameExpression(lowering, pair[1], statements[index + 1]):
+                lowerError(statement, "tlaAssume source does not match the following statement")
+              elif not isNoAction(pair[2]):
+                result.children.add lowerNode(lowering, pair[2])
+              index += 2
+              continue
+          if index + 1 < statements.len: result.children.add lowerNode(lowering, mapping)
+          index += 2
+          continue
+      result.children.add lowerNode(lowering, statement)
+      inc index
+  of FuncS, ProcS:
+    let routine = asRoutine(cursor)
+    for statement in routine.body.children:
+      if statement.stmtKind == AsgnS and shortName(firstChild(statement)) == "result":
+        return lowerNode(lowering, childrenSeq(statement)[1])
+      if statement.stmtKind == RetS: return lowerNode(lowering, firstChild(statement))
+      if statement.stmtKind notin {ResultS}: discard
+    lowerError(cursor, "function has no return expression that can be lowered")
+  else:
+    case cursor.exprKind
+    of TrueX, FalseX:
+      result = node(tnBoolean)
+      result.boolean = cursor.exprKind == TrueX
+    of InfixX:
+      let parts = childrenSeq(cursor)
+      if parts.len != 3:
+        lowerError(cursor, "infix expression must have two operands")
+        return
+      let operatorName = shortName(parts[0])
+      if operatorName == "or": return node(tnOr, @[lowerNode(lowering, parts[1]), lowerNode(lowering, parts[2])])
+      let op = case operatorName
+        of "and": "and"
+        of "=", "==": "eq"
+        of "!=", "<>": "neq"
+        of "<": "lt"
+        of "<=": "le"
+        of ">": "gt"
+        of ">=": "ge"
+        of "+": "plus"
+        of "-": "minus"
+        of "*": "mul"
+        of "div": "div"
+        else: ""
+      if op.len == 0:
+        lowerError(parts[0], "operator `" & operatorName & "` is unsupported by tlanif; map it with tlaAssume")
+        return
+      return operation(op, lowerNode(lowering, parts[1]), lowerNode(lowering, parts[2]))
+    of AddX, SubX, MulX, DivX, EqX, NeqX, LeX, LtX:
+      let binary = asBinaryOp(cursor)
+      let op = case cursor.exprKind
+        of AddX: "plus"
+        of SubX: "minus"
+        of MulX: "mul"
+        of DivX: "div"
+        of EqX: "eq"
+        of NeqX: "neq"
+        of LeX: "le"
+        of LtX: "lt"
+        else: ""
+      return operation(op, lowerNode(lowering, binary.operand1), lowerNode(lowering, binary.operand2))
+    of AndX, OrX:
+      result = node(if cursor.exprKind == AndX: tnAnd else: tnOr)
+      for child in cursor.children: result.children.add lowerNode(lowering, child)
+    of NotX:
+      return operation("not", lowerNode(lowering, firstChild(cursor)))
+    of ExprX, ParX:
+      return lowerNode(lowering, firstChild(cursor))
+    of CallX:
+      return lowerCall(lowering, cursor)
+    of ModX:
+      lowerError(cursor, "modulo is unsupported by tlanif; map the expression with tlaAssume")
+    else:
+      lowerError(cursor, "expression kind `" & $cursor.exprKind & "` is unsupported by tlanif")
 
 proc lowerProof*(raw: RawProof; cache: TypeCache): LoweredProof =
-  ## Validate the proof shell before translating expressions. This keeps the
-  ## generator independent of source AST details and rejects unknown shapes.
-  result = LoweredProof(source: raw, name: raw.name, init: node(tnInvalid),
-    next: node(tnInvalid), invariant: node(tnInvalid), intermediate: @[])
-  if raw.states.len == 0:
-    lowerError(raw.function, "tlaCheck proof has no variables marked tlaInit")
-    return
+  ## Build one proof from its own state, specification and check expression.
+  result = LoweredProof(source: raw, name: raw.name, nextName: "Next_" & raw.name,
+    invariantName: "Inv_" & raw.name,
+    init: node(tnInvalid), next: node(tnInvalid), invariant: node(tnInvalid),
+    intermediate: @[])
   if not raw.specMark.hasMore:
     lowerError(raw.function, "proof function is missing its tlaSpec declaration")
     return
   if not raw.checkMark.hasMore:
     lowerError(raw.function, "proof function is missing its tlaCheck declaration")
     return
+  var lowering = Lowering(proof: raw, cache: cache,
+    formalState: initTable[SymId, SymId](), callStack: @[], intermediate: @[])
 
-  var lowering = Lowering(proof: raw, cache: cache, nextGenerated: 0, callStack: @[])
-  ## The action relation can be written directly in tlaSpec. tlaAction remains
-  ## an optional alias for an action expression, never a marker on procedures.
-  var inlineNextName = ""
-  var inlineAction = default(NifCursor)
-  if raw.actionMark.hasMore:
-    let actionExpr = annotationExpr(raw.actionMark)
-    let actionParts = childrenSeq(actionExpr)
-    if actionExpr.exprKind != InfixX or actionParts.len != 3 or
-        shortName(actionParts[0]) != "=>":
-      lowerError(raw.actionMark, "tlaAction must have the form `Next => ActionCall`")
-      return
-    inlineNextName = shortName(actionParts[1])
-    inlineAction = actionParts[2]
-
-  let specExpr = annotationExpr(raw.specMark)
-  let specParts = childrenSeq(specExpr)
-  if specExpr.exprKind != InfixX or specParts.len != 3 or shortName(specParts[0]) != "and":
+  let spec = childrenSeq(annotationExpr(raw.specMark))
+  if spec.len != 3 or shortName(spec[0]) != "and":
     lowerError(raw.specMark, "tlaSpec must have the form `Init and NextRelation`")
     return
-  var nextExpression = default(NifCursor)
-  var nextName = "Next_" & raw.name
-  let nextRelation = specParts[2]
-  if nextRelation.kind == TagLit and nextRelation.exprKind == CallX:
-    let nextParts = childrenSeq(nextRelation)
-    if nextParts.len > 0 and shortName(nextParts[0]) == "alwaysStutter":
-      if nextParts.len != 3:
-        lowerError(nextRelation, "alwaysStutter expects a Next relation and a state tuple")
+  var nextExpr = spec[2]
+  if nextExpr.kind == TagLit and nextExpr.exprKind == CallX:
+    let call = childrenSeq(nextExpr)
+    if call.len > 0 and shortName(call[0]) == "alwaysStutter":
+      if call.len != 3 or call[2].exprKind != TupX:
+        lowerError(nextExpr, "alwaysStutter expects a Next relation and a tuple of proof-state variables")
         return
-      let tupleNode = nextParts[2]
-      if tupleNode.exprKind != TupX:
-        lowerError(tupleNode, "alwaysStutter second argument must be a tuple of tlaInit variables")
-        return
-      let tupleItems = childrenSeq(tupleNode)
-      if tupleItems.len != raw.states.len:
-        lowerError(tupleNode, "alwaysStutter tuple must contain every tlaInit variable exactly once")
+      let stateTuple = childrenSeq(call[2])
+      if stateTuple.len != raw.states.len:
+        lowerError(call[2], "alwaysStutter tuple must contain all tlaInit variables")
         return
       for index, state in raw.states:
-        if shortName(tupleItems[index]) != shortName(state.name):
-          lowerError(tupleItems[index], "alwaysStutter tuple does not match the tlaInit variable order")
+        if shortName(stateTuple[index]) != shortName(state.name):
+          lowerError(stateTuple[index], "alwaysStutter tuple does not match tlaInit variable order")
           return
-      let nextRef = nextParts[1]
-      if inlineAction.hasMore:
-        if shortName(nextRef) != inlineNextName:
-          lowerError(nextRef, "alwaysStutter Next name does not match the optional tlaAction alias")
-          return
-        nextName = inlineNextName
-        nextExpression = inlineAction
-      elif nextRef.kind == TagLit and nextRef.exprKind == CallX:
-        nextExpression = nextRef
-      else:
-        lowerError(nextRef, "alwaysStutter Next must be an action call or have a tlaAction alias")
-        return
-    else:
-      ## Direct transition expressions (for example `Init and Advance(x)`) are
-      ## wrapped in tlanif's stuttering spec with this proof's complete state.
-      nextExpression = nextRelation
-  else:
-    nextExpression = nextRelation
-  if not nextExpression.hasMore:
-    lowerError(specParts[2], "tlaSpec does not provide a transition relation")
-    return
-  let checkExpr = annotationExpr(raw.checkMark)
-  var checkParts: seq[NifCursor] = @[]
-  var invariantName = shortName(checkExpr)
-  if checkExpr.kind == TagLit and checkExpr.exprKind == CallX:
-    checkParts = childrenSeq(checkExpr)
-    if checkParts.len > 0: invariantName = shortName(checkParts[0])
-  elif checkExpr.kind notin {Ident, Symbol, SymbolDef}:
-    lowerError(checkExpr, "tlaCheck must name an invariant or call it with proof-state variables")
-    return
-  var invariantTypes: seq[string] = @[]
-  if checkParts.len > 0:
-    for index in 1 ..< checkParts.len:
-      invariantTypes.add expressionType(lowering, checkParts[index], @[])
-  else:
-    for state in raw.states: invariantTypes.add state.typeName
-  if checkParts.len > 0 and checkParts.len - 1 != raw.states.len:
-    lowerError(checkExpr, "tlaCheck must pass one argument for every tlaInit proof variable")
-    return
-  let invariantDecl = resolveRoutine(lowering, invariantName, invariantTypes, raw.checkMark)
-  if not invariantDecl.hasMore: return
-  if not findPragma(asRoutine(invariantDecl).pragmas, "tlaInv").hasMore:
-    lowerError(raw.checkMark, "tlaCheck must name a procedure marked tlaInv")
-    return
-  lowering.proof.checkedRoutine = nifcore.symId(asRoutine(invariantDecl).name)
-
-  result.name = raw.name
-  result.nextName = nextName
-  result.source = lowering.proof
+      nextExpr = call[1]
+      if nextExpr.kind in {Ident, Symbol, SymbolDef} and raw.actionMark.hasMore:
+        let action = childrenSeq(annotationExpr(raw.actionMark))
+        if action.len == 3 and shortName(action[0]) == "=>": nextExpr = action[2]
   result.init = node(tnAnd)
   for state in raw.states:
-    result.init.children.add node(tnPrime, @[
-      symbolNode(state.id), lowerExpression(lowering, state.initial, @[])
-    ])
-  result.next = lowerAction(lowering, nextExpression)
-  if result.next.kind == tnInvalid: result.next = node(tnAnd)
-  var checkArgs: seq[NifCursor] = @[]
-  if checkParts.len > 1:
-    for index in 1 ..< checkParts.len: checkArgs.add checkParts[index]
-  result.invariant = lowerInvariant(lowering, invariantDecl, checkArgs)
+    result.init.children.add node(tnPrime, @[symbolNode(state.id), lowerNode(lowering, state.initial)])
+  result.next = lowerNode(lowering, nextExpr)
+  let check = annotationExpr(raw.checkMark)
+  if check.kind == TagLit and check.exprKind == CallX:
+    let call = childrenSeq(check)
+    if call.len > 0:
+      var types: seq[string] = @[]
+      for i in 1 ..< call.len: types.add expressionType(lowering, call[i])
+      let declaration = resolveRoutine(lowering, shortName(call[0]), types, check)
+      if declaration.hasMore:
+        let routine = asRoutine(declaration)
+        result.invariantName = shortName(routine.name)
+        if bindStateArguments(lowering, routine, check):
+          lowering.callStack.add nifcore.symId(routine.name)
+          result.invariant = lowerNode(lowering, declaration)
+          lowering.callStack.setLen(lowering.callStack.len - 1)
+  else:
+    result.invariant = lowerNode(lowering, check)
+  result.source = lowering.proof
   result.intermediate = lowering.intermediate
