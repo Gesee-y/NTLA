@@ -12,8 +12,6 @@ type
     callStack: seq[SymId]
     intermediate: seq[TlaDefinition]
 
-proc lowerNode(lowering: var Lowering; node: CIRNode): TlaNode
-
 proc lowerError(node: CIRNode; message: string) =
   reportError(node.info, message & "\n  IR snippet: " & renderIR(node))
 
@@ -106,7 +104,7 @@ proc bindStateArguments(lowering: var Lowering; declaration, call: CIRNode): boo
       lowerError(actual, "call argument must name a tlaInit proof variable")
       return false
     let id = idOf(lowering, actual)
-    if id notin lowering.proof.symbolTypes:
+    if lowering.proof.symbolTypes.getOrDefault(id, "").len == 0:
       lowerError(actual, "call argument does not name a tlaInit proof variable")
       return false
     lowering.formalState[parameter.args[0].symId] = id
@@ -159,14 +157,15 @@ proc lowerCall(lowering: var Lowering; call: CIRNode): TlaNode =
 
 proc lowerNode(lowering: var Lowering; cursor: CIRNode): TlaNode =
   ## Expressions, statements, calls and annotations all share this dispatcher.
-  let rewrite = assumption(lowering, node)
-  if rewrite.kind != cnkNone and not sameExpr(lowering, rewrite, node):
+  result = node(tnInvalid)
+  let rewrite = assumption(lowering, cursor)
+  if rewrite.kind != cnkNone and not sameExpr(lowering, rewrite, cursor):
     return lowerNode(lowering, rewrite)
   case cursor.kind
   of cnkSym:
-    let id = idOf(lowering, node)
-    if id in lowering.proof.symbolTypes: return symbolNode(id)
-    lowerError(node, "symbol does not resolve to a tlaInit state variable")
+    let id = idOf(lowering, cursor)
+    if lowering.proof.symbolTypes.getOrDefault(id, "").len > 0: return symbolNode(id)
+    lowerError(cursor, "symbol does not resolve to a tlaInit state variable")
   of cnkIntLit:
     result = node(tnInteger)
     result.integer = cursor.intVal
@@ -177,10 +176,10 @@ proc lowerNode(lowering: var Lowering; cursor: CIRNode): TlaNode =
     result = node(tnBoolean)
     result.boolean = cursor.boolVal
   of cnkCall:
-    return lowerCall(lowering, node)
+    return lowerCall(lowering, cursor)
   of cnkInfix:
     if cursor.args.len != 3:
-      lowerError(node, "infix node does not have two operands")
+      lowerError(cursor, "infix node does not have two operands")
       return node(tnInvalid)
     let op = cursor.args[0].name
     let mapped = case op
@@ -198,21 +197,21 @@ proc lowerNode(lowering: var Lowering; cursor: CIRNode): TlaNode =
       of "div", "/": "div"
       else: ""
     if mapped.len == 0:
-      lowerError(node, "operator `" & op & "` is unsupported by tlanif; add a tlaAssume mapping")
+      lowerError(cursor, "operator `" & op & "` is unsupported by tlanif; add a tlaAssume mapping")
       return node(tnInvalid)
     if mapped == "or": return node(tnOr, @[lowerNode(lowering, cursor.args[1]), lowerNode(lowering, cursor.args[2])])
     return operation(mapped, lowerNode(lowering, cursor.args[1]), lowerNode(lowering, cursor.args[2]))
   of cnkPrefix:
     if cursor.args.len == 2 and cursor.args[0].name == "not":
       return operation("not", lowerNode(lowering, cursor.args[1]))
-    lowerError(node, "prefix operator is unsupported by tlanif; add a tlaAssume mapping")
+    lowerError(cursor, "prefix operator is unsupported by tlanif; add a tlaAssume mapping")
   of cnkAsgn:
     if cursor.args.len != 2:
-      lowerError(node, "assignment needs a target and a value")
+      lowerError(cursor, "assignment needs a target and a value")
       return node(tnInvalid)
     if cursor.args[0].shortName == "result": return lowerNode(lowering, cursor.args[1])
     let id = idOf(lowering, cursor.args[0])
-    if id notin lowering.proof.symbolTypes:
+    if lowering.proof.symbolTypes.getOrDefault(id, "").len == 0:
       lowerError(cursor.args[0], "assignment target is not a tlaInit proof variable")
       return node(tnInvalid)
     return node(tnPrime, @[symbolNode(id), lowerNode(lowering, cursor.args[1])])
@@ -247,16 +246,16 @@ proc lowerNode(lowering: var Lowering; cursor: CIRNode): TlaNode =
         lowerError(branch, "unsupported if branch in action body")
   of cnkReturnStmt:
     if cursor.args.len > 0: return lowerNode(lowering, cursor.args[0])
-    lowerError(node, "return without an expression cannot form a proof expression")
+    lowerError(cursor, "return without an expression cannot form a proof expression")
   of cnkVarTy:
     if cursor.args.len > 0 and cursor.args[0].args.len > 0 and cursor.args[0].args[0].shortName == "result":
       return node(tnInvalid)
-    lowerError(node, "local declarations inside a proof action need a tlaAssume mapping")
+    lowerError(cursor, "local declarations inside a proof action need a tlaAssume mapping")
   of cnkTlaAssume:
     if cursor.args.len > 0: return lowerNode(lowering, cursor.args[0])
-    lowerError(node, "tlaAssume has no expression")
+    lowerError(cursor, "tlaAssume has no expression")
   else:
-    lowerError(node, "CIR node `" & $cursor.kind & "` cannot be represented by tlanif; add a tlaAssume mapping")
+    lowerError(cursor, "CIR node `" & $cursor.kind & "` cannot be represented by tlanif; add a tlaAssume mapping")
 
 proc lowerProof*(raw: RawProof; cache: TypeCache): LoweredProof =
   result = LoweredProof(source: raw, name: raw.name,

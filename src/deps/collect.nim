@@ -56,12 +56,13 @@ proc indexRoutines(root: CIRNode; declarations: var Table[SymId, CIRNode]) =
     declarations[root.args[0].symId] = root
   for child in root.args: indexRoutines(child, declarations)
 
-proc collectModule*(root: CIRNode): CollectedModule =
-  ## Build overload signatures from CIR declarations before collecting proofs.
+proc collectModule*(root: CIRNode; typeSource: NifCursor): CollectedModule =
+  ## The shared type module alone reads NIF for overload signatures. Proof
+  ## collection and lowering use CIR exclusively.
   result = CollectedModule(proofs: @[], cache: newTypeCache(),
     declarations: initTable[SymId, CIRNode]())
   indexRoutines(root, result.declarations)
-  result.cache.collectTypeDecls(root)
+  result.cache.collectTypeDecls(typeSource)
   result.strictVerify = findMarker(root, cnkTlaStrictVerify).kind != cnkNone
   for id, declaration in result.declarations:
     let body = declaration.args[^1]

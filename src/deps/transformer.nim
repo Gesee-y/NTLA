@@ -1,11 +1,28 @@
 import plugins
 import std/[os, osproc, strutils, syncio]
-import ./[collect, errors, proofgen, proofmodel, semantic]
+import ./[collect, errors, ir, proofgen, proofmodel, semantic]
 
 type ProofJob = object
   name: string
   path: string
   source: LineInfo
+
+const NtlaPragmas = ["tlaAction", "tlaInit", "tlaSpec", "tlaCheck", "tlaAssume", "tlaStrictVerify"]
+
+proc isNtlaPragma(n: NifCursor): bool =
+  if n.kind in {Symbol, SymbolDef, Ident}:
+    let name = if n.kind == Ident: n.identText else: n.symText
+    return name.split('.')[0] in NtlaPragmas
+  if n.kind != TagLit: return false
+  if n.tagText == "pragma":
+    let name = firstChild(n)
+    let text = if name.kind == Ident: name.identText else: name.symText
+    return text.split('.')[0] in NtlaPragmas
+  if n.otherKind == KvU:
+    let name = firstChild(n)
+    let text = if name.kind == Ident: name.identText else: name.symText
+    return text.split('.')[0] in NtlaPragmas
+  false
 
 proc copyWithoutNtlaPragmas(outTree: var NifBuilder; input: var NifCursor) =
   ## Only inspect pragma entries inside their pragma list; a user symbol with the
@@ -92,7 +109,8 @@ proc transform(module: NifCursor): NifBuilder =
   ## Normalize the whole module once. Collection, overload resolution and
   ## lowering consume this CIR from this point forward.
   let moduleIR = toIR(module)
-  let collected = collectModule(moduleIR)
+  stdout.writeLine("NTLA CIR:\n" & renderIR(moduleIR))
+  let collected = collectModule(moduleIR, module)
   result = createTree()
   result.openTree("stmts", module.info)
   if hasErrors():
