@@ -1,0 +1,4 @@
+  ... 50000 explored, 51600 seen, |queue|=1600
+  ... 100000 explored, 100000 seen, |queue|=0
+memo: 99950 hits / 100000 (99% hit, 50 entries)
+ok — explored 100000 states
